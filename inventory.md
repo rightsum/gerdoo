@@ -897,6 +897,10 @@ Design rule: **the 5V and 12V rails carry power only — never a signal that tou
 
 Each has its own **3S 40A BMS** and holder. One spare cell of each type.
 
+> ⚠️ **Power pack, as built until 2026-11-09 (logs 060–061):** it was **3S2P**, not 3S1P: two stacked Heltec "3S1P BMS 40A (short)" holders, **six** 40T, about **8 Ah**. The holders are rated per layer at **20 A peak, under 10 A continuous, 1 A charge**, so "35 A" was the cells' rating, not the pack's. **All six cells were destroyed on 2026-11-09:** a standing drain took them to 0.4 V per cell and neither BMS cut off.
+> **Replacement (chosen 2026-11-10):** 6 × 40T with U solder tabs (Akkuman 14139) as 3S2P, **one Daly 3S Li-ion BMS** (3.7 V version) for the whole pack, in a new printed 1st-floor layout (log 061). Before new cells go in: a main switch, a low-pack alarm below about 11.0 V, optionally a low-voltage disconnect at about 10.5 V.
+> **As built (2026-11-27, logs 062–068):** 6 × 40T as 3S2P (4 in the middle, 2 tilted 22.5° at the sides) in printed tray v4 + plate v4, **Daly 3S 60 A smart BMS** (99.6 × 64.9 × 13 mm, 4 × M3, UART-1) screwed flat on the plate, and the **Kohree 6-way fuse box** (lid off) on bridge v5 above it. Middle links bare tinned 12 AWG, leads 12 AWG silicone. Wiring: [`docs/images/2026-11-27-pack-fuse-box-wiring.png`](docs/images/2026-11-27-pack-fuse-box-wiring.png). **Main switch not chosen** (the smart BMS's software park is the plan); low-pack alarm not built. The 2nd floor moves up 20 mm to clear the fuses (log 069).
+
 **Why this matters more than any converter choice:** a stalled arm tripping the 40 A BMS **cannot** brown out the Jetson. A brownout mid-manipulation — losing SLAM, losing the ROS graph, losing control of the arm that is already jammed — is the worst failure this robot can have, and the split makes it impossible.
 
 The pairing is also right way round: high-drain cells where the current is, high-capacity cells where runtime matters.
@@ -913,7 +917,7 @@ Design rule: **the power rails carry power only — never a signal that touches 
 | **12V electronics pack (3S 50E)** | battery | Jetson, Teensy VIN, anything logic | 10 A available, ~2.8 A drawn |
 | **Teensy 3.3V regulator** | onboard | IBT-2 header pin 7 (74HC244 VCC), motor encoders, HC-SR04P | logic reference for everything; ~250 mA available, actual draw a few mA |
 | **Jetson USB 5V** | Jetson | RPLIDAR C1, Brio 500 camera | no converter involved — see Navigation & LiDAR |
-| **Charger** | **XL4015 (Hailege, 2026-11-06)** → **3S-1A charger board (ordered 2026-11-07)** | 19V input → 12.6V CC/CV to the power pack | ⚠️ The XL4015's current limit is bypassed whenever the Jetson shares the 19 V supply (log 058); being replaced. See Charging |
+| **Charger** | **3S-1A charger board (YWBL-WH, fitted 2026-11-09)** → **IP2365 (Youmile, 3 A) on bridge v5** | 19V input → 12.6V CC/CV to the power pack, 1 A now, 3 A with the IP2365 | ✅ Charging at 1 A; current sensed on B+. XL4015 removed (log 058). The IP2365 replaces it with the new pack: bridge only the 3S pad, BAT− to Daly P−, arrival checks in log 062 |
 | **5V servo rail** | **LM2596S** from 12.6V | SG90 neck pan/tilt servos | ✅ Live. 3A. Adjustable — see the 6V note below |
 | **5V lighting rail** | **MINI560** from 12.6V | COB LED strip via D4184 MOSFET | ✅ Live, added 2026-08-26. Dedicated, see below |
 | **12V direct** | battery | reSpeaker XVF3800 2-pin 12 V terminal (feeds its 10 W amp) | ✅ Live, added 2026-09-15. USB-C carries data only. Unfused — see Fusing |
@@ -1133,7 +1137,8 @@ Three exceptions:
 > - **Supply:** LEICKE 90 W, 19 V, into the robot's DC jack. It feeds the Jetson's UPS input (Jetson + UPS charging ≈ 33 W) and the power-pack charger (≈ 29 W at 2 A). The 45 W NVIDIA supply latched off under that ≈ 62 W.
 > - **Charger now:** a Hailege XL4015 (the original died 2026-11-05 when the pack was briefly connected backwards), CV **12.60 V at the board**, CC **2.0 A**, then the 30SQ050 (**3 A**, not 30 A), a fuse, and the pack's **P+**. The pack plateaus at **≈ 12.27 V** (one diode drop below 12.60 V, ≈ 90 %).
 > - ⚠️ **The XL4015 measures its current on the negative side** (R050 between IN− and OUT−). The robot's shared ground — the voltage sensor and servo-adapter grounds to the Teensy, USB to the Jetson, the UPS to the supply's − — bypasses it whenever the Jetson is on the same supply: a whine, and an estimated 3–4 A. **Rule until replaced: charge the power pack only with the Jetson unplugged from the supply.**
-> - **Replacement ordered:** a 3S 1 A charger board (YWBL-WH "Multicell 3S-1A", Amazon B07SG1RB1Q, 14.8–23 V in, 1S/2S pads open = 3S). Arrival check: its sense resistor must connect to **B+** (beeps on continuity), not B−. Wire it supply → UIN/GND, B+/B− → pack **P+/P−**, drop the 30SQ050 (its SS34 input diode covers a reversed supply), add an XT30 and a 5 A fuse. Log one full charge with the Jetson on the same supply before closing the floor.
+> - **2026-11-09: the 3S 1 A board is fitted and charges at 1 A** (its limit at 3S; the "2 A" is 1S only). The XL4015 and 30SQ050 are removed. **The 5 A charge-lead fuse was skipped**; add it when the floor is open. Its GND and B− are common, so it also joins the Jetson's ground to the power pack's P− through the DC port; no separate ground link was built (log 060). With the Daly, its B− goes to **Daly P−**, never 0 V.
+> - **Was: replacement ordered:** a 3S 1 A charger board (YWBL-WH "Multicell 3S-1A", Amazon B07SG1RB1Q, 14.8–23 V in, 1S/2S pads open = 3S). Arrival check: its sense resistor must connect to **B+** (beeps on continuity), not B−. Wire it supply → UIN/GND, B+/B− → pack **P+/P−**, drop the 30SQ050 (its SS34 input diode covers a reversed supply), add an XT30 and a 5 A fuse. Log one full charge with the Jetson on the same supply before closing the floor.
 > - **Voltage sensor:** since 2026-11-06 wired straight to the power pack (S → pin 14). The firmware falls back to the servos' register-62 reading if A0 shows nothing.
 > - **The power pack drains overnight** (12.18 → 11.05 V in 12 h, robot "off"): fit a main switch or unplug it when parked.
 >
@@ -1185,10 +1190,10 @@ Set both with a meter and **no pack connected**, then connect. Add a **Schottky 
 > Pairs with: 3S 40A BMS holder (Heltec, pending) + 1S holders (Shop1104891086)
 
 ---
-### 12V 21700 Battery Holder + 3S 40A BMS (×2) — pending delivery
+### 12V 21700 Battery Holder + 3S 40A BMS (×2) — ❌ failed 2026-11-09, retired
 - **Store:** Heltec IOT Store
 - **Link:** https://www.aliexpress.com/item/1005005254270294.html
-- **Qty:** 2 · **Total:** €29.18 · **Status:** Pending
+- **Qty:** 2 · **Total:** €29.18 · **Status:** Received; stacked as 3S2P. **Neither BMS cut off at its 8.7 V over-discharge limit; all six cells reached 0.4 V (log 060).** Refund requested (log 061)
 - **Specs:**
   - Cell: 21700 (3S1P configuration)
   - BMS: 40A continuous
@@ -1196,6 +1201,25 @@ Set both with a meter and **no pack connected**, then connect. Add a **Schottky 
   - Output: ~12V nominal (3× 3.7V)
   - Use case: Robot power pack, DIY e-bike, power wall
   - Variant: 3S1P BMS 40A (short)
+
+### Daly 3S Smart BMS, 60 A (power pack, fitted 2026-11-27)
+- **Status:** In the pack (log 066). Replaces the two Heltec boards; one BMS for the whole 3S2P pack
+- **Size:** body 99.6 × 64.9 × 13 mm (about 123 × 65 with the lugs and ears); 4 × M3 holes: 2 ear holes at the plug end 45.6 apart, 2 in the tab between the lugs 25.3 apart, 107.5 mm between the pairs
+- **Ports:** B− and P− lugs at one end; white balance plug (black B0 + 3 red), NTC-A and UART-1 on the long side. The UART ground is B−: wire it to the Teensy only through an isolator (log 062)
+- **Rule:** only the cells' B− lead goes to B−. Every load, the charger and the GND board return to P− (through the fuse box − bus)
+
+### Daly 3S BMS, 60 A, plain (spare)
+- **Status:** In hand since 2026-11-13; used to start with, now a spare. Same protection, no data (log 063)
+
+### Kohree 12V Fuse Block, 6-way, with negative bus
+- **Link:** Amazon.de B07XXTQPKL · €12.74
+- **Specs:** ATC/ATO blade fuses, 30 A per circuit, 100 A total, 32 V DC; LEDs light across a blown fuse only. About 87 × 87 × 36 mm with the lid; **32 mm without it**, plus the fuses above that; holes on a 70 × 70 mm square
+- **Status:** On bridge v5, lid off, 4 × M3 countersunk from under the deck (logs 067, 069). Outputs in log 068
+
+### IP2365 3S charger board (Youmile, 2-pack)
+- **Link:** Amazon.de B0FB8DN2FP · €10.99
+- **Specs:** 4.5–26 V in, 1S–4S by solder jumper (**bridge only 3S**), up to 3 A (40 W), 2.5 A input limit; 36 × 17 mm; IN− and BAT− common; runs warm (heatsink up). Removing the "IB" resistor gives 1.5 A
+- **Status:** Spot on bridge v5 (log 067). Second board is a spare
 
 ### Waveshare UPS Module (C) for Jetson Orin Nano Super
 - **Store:** Development Board Store
