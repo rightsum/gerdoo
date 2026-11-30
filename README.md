@@ -18,13 +18,17 @@ I've been building things since my teenage years, when I sold my first piece of 
 ## What Gerdoo can do so far
 
 - **Talks back.** A wake-word listener wakes it, a LiveKit voice agent answers. It picks up mid-sentence when you barge in, does web searches, tells the time, and says goodbye before hanging up.
-- **Looks at you.** The neck servo tracks your face during a call.
+- **Looks at you.** The neck tracks your face during a call.
 - **Has a face.** Kiosk face on the 5.5" AMOLED screen, with moods, plus a control panel on the LAN with a live camera stream.
 - **Senses the room.** RPLIDAR C1 publishes `/scan` at 10 Hz, and the control panel shows a live LiDAR view.
 - **Sets the mood.** Ambient LED strip lighting, dimmable from the Teensy.
 - **Has a split brain.** Jetson Orin Nano runs ROS 2, planning, vision and AI. Teensy 4.1 on micro-ROS handles the motors, servos and encoders in real time.
 - **Plays video.** Say a title or paste a link and it plays on the kiosk screen, `mpv` driven over its own IPC socket; a call in progress takes priority and the video picks back up where it left off.
-- **Keeps a lab notebook.** 22 logged write-ups of problems, wrong turns, root causes and fixes, in [`docs/logs/`](docs/logs/)
+- **Has a heart.** A 1.69" LCD in the chest, driven from the Jetson's SPI, glows like an arc reactor and follows the voice state and the battery.
+- **Has two arms.** Two ElRobot arms (16 STS3215 servos) and the neck (2 more) share one serial bus, and each arm has its own camera. All 18 servos answer on the bus and the arms move from the control panel; calibration is still in progress.
+- **Has wheels and sonar.** Two geared motors with hardware-decoded encoders and 4 ultrasonic sensors, run and read from a control-panel card. Timed test runs only so far, no driving on its own yet.
+- **Has a twin.** A [browser simulator](https://rightsum.github.io/gerdoo/) of the whole robot, with physics, used to check reach, clearances and tipping before printing.
+- **Keeps a lab notebook.** 69 logged write-ups of problems, wrong turns, root causes and fixes in [`docs/logs/`](docs/logs/), now one per working day
 
 Everything below is working documentation, written for me and for the agents helping me build this as much as for you.
 
@@ -40,6 +44,8 @@ Everything below is working documentation, written for me and for the agents hel
 | [`robot-face/`](robot-face/) | Kiosk face on the robot's screen + LAN control panel (mood, camera stream, live LiDAR view, video playback) |
 | [`voice-agent/`](voice-agent/) | LiveKit voice agent. Runs on the Mac, the Jetson joins the room |
 | [`wake-word/`](wake-word/) | Persian wake word, offline Vosk |
+| [`sim/web/`](sim/web/) | Browser simulator (URDF, meshes, physics) and the print tools: plate builder, STL export, stabilizer fins |
+| [`dock/`](dock/) | Charging dock: the sign's light (Arduino Nano, green when Gerdoo is home) |
 
 ## Architecture
 
@@ -54,8 +60,22 @@ Jetson Orin Nano ── ROS 2 Humble ── SLAM, navigation, vision, AI
                   │
                   ├── motors via BTS7960, 20 kHz PWM
                   ├── wheel encoders (hardware quadrature)
-                  ├── servos via PCA9685 / STS3215
+                  ├── 18 STS3215 bus servos (2 arms + neck), Waveshare bus adapter on UART
                   └── ultrasonics, lights, weather
+```
+
+**Power.** Two packs, so a stalled arm can never brown out the Jetson.
+
+```
+Motor pack: 3S2P 21700-40T ── Daly 3S 60 A smart BMS ── 30 A fuse ── 6-way blade fuse box
+                                                                       ├── drive left      20 A
+                                                                       ├── drive right     20 A
+                                                                       ├── arms            15 A
+                                                                       ├── LED strip        3 A
+                                                                       ├── XVF3800 audio    3 A
+                                                                       └── hub + neck buck  5 A
+Jetson ── Waveshare UPS (its own cells)
+19 V jack / dock ── Jetson UPS input, and the IP2365 3 A charger for the motor pack
 ```
 
 **The split rule.** The MCU is there for timing determinism, not to offload CPU. Linux
@@ -80,8 +100,16 @@ delegated, so putting the Teensy in front of it only adds a middleman.
 ## Status
 
 Teensy healthy on micro-ROS · lidar publishing `/scan` at 10 Hz · control panel live ·
-voice agent with wake word, barge-in, web search and face tracking · ambient LED strip.
-Power tree and wiring still ahead.
+voice agent with wake word, barge-in, web search and face tracking · ambient LED strip ·
+arms and neck on one servo bus · wheels, encoders and ultrasonics brought up.
+
+**Now (November 2026):** the motor pack was rebuilt after the old one drained itself
+to 0.4 V per cell: six 40T cells soldered as 3S2P, a Daly smart BMS and a 6-way fuse box
+on printed trays. The fuses stood too tall, so the 2nd floor goes up 20 mm and the
+separators and both covers are being reprinted.
+
+**Next:** arm calibration and limits, the Teensy reading the BMS over UART, a main
+switch, and driving.
 
 ## License
 
