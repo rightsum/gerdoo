@@ -31,9 +31,13 @@ FINS = {
     # taller after the v5 front cover toppled at 86 mm (log 042): the wing ends and the free middle are braced
     # most of the way up; +36 deg stays low because the KA009 board cradle sits just above it (y 52-66)
     # +-40 deg up to y 120: braces the upper half (the heavy heart/cup hangs 35 mm inward), after a second topple at ~80 %
-    'front': [(-56, 80, 24), (-40, 120, 32), (-24, 70, 30), (24, 70, 30), (40, 120, 32), (56, 80, 24)],
+    # front cover v14 (2026-11-28): 20 mm taller (top at y 191, the 2nd floor moved up); the wings and the
+    # taper above them stay where they were (arm shoulder), so +-40 deg can only rise to y 125; +-24 and +-56 go higher
+    'front': [(-56, 85, 24), (-40, 125, 32), (-24, 100, 30), (24, 100, 30), (40, 125, 32), (56, 85, 24)],
     # back: outside the gill louvers (21-33 deg) and clear of the pogo sleeves (x +/-20)
-    'back': [(-54, 75, 24), (-38, 40, 26), (-13, 6, 14), (13, 6, 14), (38, 40, 26), (54, 75, 24)],
+    # back cover v12 (2026-11-27): 20 mm taller (top at y 106, the 2nd floor moved up), so the end fins reach y 95
+    # and the +-38 deg pair y 60
+    'back': [(-54, 95, 24), (-38, 60, 26), (-13, 6, 14), (13, 6, 14), (38, 60, 26), (54, 95, 24)],
 }
 Y0 = -10.0       # the covers' bottom edge, on the bed
 
