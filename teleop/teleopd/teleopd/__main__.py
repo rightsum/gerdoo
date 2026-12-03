@@ -72,7 +72,16 @@ def _serve_robot(a) -> int:
     rig = Rig.load()
     robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=arms, neck=True)
     cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms or ("R",), video_delay_s=0.0)
-    server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video if a.video != "real" else "none")
+    camera = None
+    if a.video == "real":
+        from .camera import V4L2MjpegSource, find_brio, release_from_panel
+        dev = find_brio()
+        if dev is None:
+            print("teleopd: no Brio under /dev/v4l/by-id (set ROBOT_CAMERA_DEVICE)", file=sys.stderr)
+            return 2
+        release_from_panel()
+        camera = V4L2MjpegSource(dev)
+    server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video, camera=camera)
 
     async def main():
         stop = asyncio.Event()

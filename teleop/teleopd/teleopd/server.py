@@ -47,8 +47,10 @@ class ServerConfig:
 
 
 class TeleopCore:
-    def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none"):
+    def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
+                 camera=None):
         self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
+        self.head_cam = camera if video == "real" else None
         self.engage_cfg, self.timing, self.grip_cfg = EngageConfig(), Timing(), GripConfig()
         self.nonces = P.NonceBook()
         self.gate = P.SessionGate(self.nonces)
@@ -279,6 +281,13 @@ class TeleopCore:
             self.lidar_seq += 1
             out.append((P.pack_lidar(P.LidarPacket(self.lidar_seq, int(now * 1e6), [int(v) for v in rs.lidar_mm]),
                                      self.key), (self.client_ip, cfg.app_state_port)))
+        if self.head_cam is not None:
+            frame = self.head_cam.read(now)
+            neck = self.backend.neck_at(frame[0]) if frame and hasattr(self.backend, "neck_at") else None
+            if frame and neck is not None:  # untagged frames can't be pinned in the world: drop them
+                self.frame_id += 1
+                for frag in P.fragment_jpeg(0, self.frame_id, int(round(frame[0] * 1e6)), neck[0], neck[1], frame[1]):
+                    out.append((frag, (self.client_ip, cfg.app_video_port)))
         if self.camera is not None:
             if now >= self.next_video_t:
                 self.next_video_t = now + 0.04
@@ -331,9 +340,10 @@ class _Proto(asyncio.DatagramProtocol):
 
 
 class TeleopServer:
-    def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none"):
+    def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
+                 camera=None):
         self.cfg = cfg
-        self.core = TeleopCore(cfg, backend, rig, key, video=video)
+        self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera)
         self.port: int | None = None
 
     async def run(self, stop: asyncio.Event) -> None:
