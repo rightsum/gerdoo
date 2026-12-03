@@ -38,9 +38,30 @@ inline GroupStep decide_group(GroupState &g, bool req, bool keep, bool holding) 
   return s;
 }
 
-// The hold pose from the last good reading of each servo (positions are only updated on a good reply).
-inline void capture_hold(const int32_t *pos_abs, int16_t *hold, int first, int n) {
-  for (int i = first; i < first + n; i++) hold[i] = (int16_t)rt_mod4096(pos_abs[i]);
+// The hold pose from the last good reading of each servo (positions are only updated on a good reply). A servo
+// never read since realtime started has no position yet: its hold stays invalid (no goal is written for it) until
+// fill_hold catches its first reply.
+inline void capture_hold(const int32_t *pos_abs, const bool *seen, int16_t *hold, bool *valid, int first, int n) {
+  for (int i = first; i < first + n; i++) {
+    valid[i] = seen[i];
+    if (seen[i]) hold[i] = (int16_t)rt_mod4096(pos_abs[i]);
+  }
+}
+
+inline void fill_hold(const int32_t *pos_abs, const bool *seen, int16_t *hold, bool *valid, int first, int n) {
+  for (int i = first; i < first + n; i++) {
+    if (!valid[i] && seen[i]) {
+      hold[i] = (int16_t)rt_mod4096(pos_abs[i]);
+      valid[i] = true;
+    }
+  }
+}
+
+// The torque limit to write for a requested value (0..1000), or -1 for none: 0 means "unchanged" (a keep frame
+// from a teleopd that has not started yet must not weaken arms another session left held), floor 10 %.
+inline int torque_limit_to_write(uint16_t requested, uint16_t sent) {
+  if (requested == 0 || requested == sent) return -1;
+  return requested < 100 ? 100 : (requested > 1000 ? 1000 : requested);
 }
 
 // A hold goal is approached like any other goal: inside the range (if known) and at most max_step a tick.

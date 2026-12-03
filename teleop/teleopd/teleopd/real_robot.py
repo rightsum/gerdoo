@@ -6,7 +6,10 @@ Teensy changes nothing and holds its captured pose) when:
 - the link was lost: masked until the operator re-arms with the link up (X: arms, A: neck), because a rebooted Teensy
   reports torque off and turning it back on at a pose from before the drop would jump, and a fold that was masked
   must not end in a limp drop either;
-- the Teensy reports the group torqued but this teleopd never asked for it (console torque, or a previous teleopd).
+- the Teensy reports the group torqued but this teleopd never asked for it (console torque, or a previous teleopd);
+- not every servo of the group has answered yet (its pose is unknown, so no target can be trusted).
+After a link loss a group the Teensy still reports torqued (a USB gap, no reboot) keeps following requests, so the
+folds and the limp after them still happen; a group it reports off (a reboot) stays off until the operator re-arms.
 """
 from __future__ import annotations
 
@@ -79,6 +82,7 @@ class RealRobot:
         self.neck_hist: deque = deque(maxlen=400)
         self.allowed = {"R": True, "L": True, "N": True}
         self.owned = {"R": False, "L": False, "N": False}
+        self.seen: set[int] = set()   # servo indices that have answered at least once
         self.goals: list[int | None] = [None] * 18
         self.rad: dict[str, float] = {}
         self.seq = 0
@@ -115,6 +119,7 @@ class RealRobot:
             except TP.FrameError:
                 continue
             now = self.clock()
+            self.seen |= {i for i, p in enumerate(s.present) if p != TP.NO_REPLY}
             self._odometry(s, self.last)
             self.last, self.t_last = s, now
             for i, sid in enumerate(TP.SERVO_IDS):
@@ -133,7 +138,7 @@ class RealRobot:
         if d is None or prev is None:
             return
         dt = ((s.seq - prev.seq) & 0xFFFF) * 0.01
-        if dt <= 0:
+        if dt <= 0 or dt > 0.1:   # seq jumped (a reboot restarts it at 1) or STATE frames were lost: new baseline
             return
         k = 2 * np.pi * d.radius_m / d.counts_per_rev
         dl = d.dir_l * (s.enc[0] - prev.enc[0]) * k
@@ -144,6 +149,9 @@ class RealRobot:
         self.v, self.w = ds / dt, dth / dt
         x, y, th = self.pose
         self.pose = [x + ds * np.cos(th + dth / 2), y + ds * np.sin(th + dth / 2), th + dth]
+
+    def known(self, group: str) -> bool:
+        return all(i in self.seen for i in range(18) if GROUP[i] == group)
 
     def _calibrated(self, group: str) -> bool:
         return all(self.cal.has(JOINT_FOR_ID[sid]) for i, sid in enumerate(TP.SERVO_IDS) if GROUP[i] == group)
@@ -176,14 +184,16 @@ class RealRobot:
             d = self.cal.to_display(joint, rad) if rad is not None else None
             if d is not None:
                 self.goals[i] = d
-            elif self.goals[i] is None:
-                self.goals[i] = self.last.present[i] if self.last and self.last.present[i] != TP.NO_REPLY else 2048
+            elif self.goals[i] is None and self.last and self.last.present[i] != TP.NO_REPLY:
+                self.goals[i] = self.last.present[i]   # unread servos keep no goal (their group is kept meanwhile)
         flags = 0
         reported = self.last.flags
         for g, f, keep, sf in (("R", TP.TF_TORQUE_R, TP.TF_KEEP_R, TP.SF_TORQUE_R),
                                ("L", TP.TF_TORQUE_L, TP.TF_KEEP_L, TP.SF_TORQUE_L),
                                ("N", TP.TF_NECK, TP.TF_KEEP_N, TP.SF_NECK_TORQUE)):
-            if not self.allowed[g] or (not self.owned[g] and not request[g] and reported & sf):
+            on = bool(reported & sf)
+            if (not self.allowed[g] and not (on and link)) or (not self.owned[g] and not request[g] and on) or \
+                    (request[g] and not self.known(g)):
                 flags |= keep
             elif request[g]:
                 flags |= f
@@ -195,7 +205,7 @@ class RealRobot:
             return int(max(1, min(4000, rad_s * STEPS_PER_RAD)))
 
         self.seq = (self.seq + 1) & 0xFFFF
-        frame = TP.TargetsFrame(seq=self.seq, flags=flags, goals=[int(g) for g in self.goals],
+        frame = TP.TargetsFrame(seq=self.seq, flags=flags, goals=[2048 if g is None else int(g) for g in self.goals],
                                 arm_speed=steps(t.max_joint_speed), grip_speed=steps(t.max_joint_speed),
                                 neck_speed=steps(t.neck_speed), arm_torque=int(t.strength * 1000),
                                 grip_torque=int(t.grip_force_cap * 1000), drive_v=int(t.drive[0] * 1000),
@@ -215,7 +225,8 @@ class RealRobot:
                           torque={"R": bool(flags & TP.SF_TORQUE_R), "L": bool(flags & TP.SF_TORQUE_L)},
                           neck=(self.rad.get("neck_pan", 0.0), self.rad.get("neck_tilt", 0.0)), drive=(self.v, self.w),
                           base_pose=tuple(self.pose), max_servo_temp_c=float(max(temps)), sonar_m=sonar, lidar_mm=None,
-                          battery_pct=None, battery=Battery.UNKNOWN)
+                          battery_pct=None, battery=Battery.UNKNOWN,
+                          known={g: self.known(g) for g in ("L", "R", "N")})
 
     def neck_at(self, t: float) -> tuple[float, float] | None:
         h = self.neck_hist

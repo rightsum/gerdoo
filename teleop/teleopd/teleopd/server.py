@@ -72,6 +72,7 @@ class TeleopCore:
         self.head_rest = rig.head_rest()
         self.q_ik = {s: None for s in SIDES}
         self.hold_q = {s: None for s in SIDES}
+        self.hold_known = {s: False for s in SIDES}
         self.last_target: dict[str, Pose | None] = {s: None for s in SIDES}
         self.clamped = {s: False for s in SIDES}
         self.grip_target = {s: self.grip_cfg.open for s in SIDES}
@@ -233,8 +234,9 @@ class TeleopCore:
             elif o.arm == ArmCmd.GOTO_FOLD:
                 torque[s], arm_q[s], joint_speed = True, self.fold_q[s], move_speed
             elif o.arm == ArmCmd.HOLD:
-                if self.hold_q[s] is None or entering:
-                    self.hold_q[s] = rs.arm_q[s].copy()
+                if self.hold_q[s] is None or entering or not self.hold_known[s]:
+                    self.hold_q[s] = rs.arm_q[s].copy()   # re-captured until every joint has really been read
+                    self.hold_known[s] = rs.known.get(s, True)
                 torque[s], arm_q[s] = True, self.hold_q[s]
             elif o.arm == ArmCmd.FOLLOW and c is not None:
                 p, q = self._ctrl_pose(c, s)
@@ -269,7 +271,7 @@ class TeleopCore:
             self.neck_latched = False
         elif not self.neck_latched:
             self.neck_target = tuple(float(v) for v in rs.neck)
-            self.neck_latched = True
+            self.neck_latched = rs.known.get("N", True)   # latch only a pose the neck really reported
 
         # drive
         if o.drive_allowed and c is not None and robot_ok:

@@ -84,3 +84,14 @@ def test_drive_cal_file_roundtrip(tmp_path):
     c.save(tmp_path / "c.json")
     d = Calibration.load(tmp_path / "c.json").drive
     assert d.counts_per_rev == 1234 and d.dir_r == -1 and d.radius_m == pytest.approx(0.03315)
+
+
+def test_teensy_reboot_does_not_move_the_pose():
+    """Phase 4 review I2: a reboot restarts STATE seq at 1 and the encoders at 0; that is not motion."""
+    clock, fake, robot = rig()
+    run(clock, fake, robot, targets(v=0.2), 1.5)
+    before = robot.state().base_pose
+    assert before[0] > 0.1
+    fake.reboot()
+    run(clock, fake, robot, targets(), 0.3)
+    assert robot.state().base_pose[0] == pytest.approx(before[0], abs=0.01)

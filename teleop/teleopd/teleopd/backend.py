@@ -1,7 +1,7 @@
 """What teleopd sends to a robot and what it reads back. SimRobot (phase 1) and the real Teensy link (phase 2)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import numpy as np
@@ -38,6 +38,7 @@ class RobotState:
     lidar_mm: np.ndarray | None  # 360 ranges, index = bearing in degrees CCW from forward, 0 = no return
     battery_pct: int | None
     battery: Battery
+    known: dict = field(default_factory=lambda: {"L": True, "R": True, "N": True})  # every joint read at least once
 
 
 class RobotBackend(Protocol):

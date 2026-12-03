@@ -187,6 +187,7 @@ TEST(state_pack_for_python) {
   s.enc[0] = 123456; s.enc[1] = -654321;
   s.sonar_cm[0] = 18; s.sonar_cm[1] = 120; s.sonar_cm[2] = 0xFFFF; s.sonar_cm[3] = 85;
   s.volt_dv = 121;
+  s.flags2 = DF_STOPPED;
   uint8_t out[RT_STATE_SIZE];
   CHECK_EQ(pack_state(s, out), RT_STATE_SIZE);
   CHECK_EQ(out[0], 0x81);
@@ -243,6 +244,28 @@ TEST(stop_rule_stale_reading_caps_not_trusts) {
   CHECK_EQ(stop_rule(250, s, age, &f), 50);         // creep, don't trust
 }
 
+TEST(stop_rule_stale_close_reading_still_blocks) {  // phase 4 review I1: no creeping through the 15 cm stop
+  uint16_t s[4] = {12, 0xFFFF, 0xFFFF, 0xFFFF};
+  uint32_t age[4] = {400, 400, 20, 20};
+  uint8_t f = 0;
+  CHECK_EQ(stop_rule(250, s, age, &f), 0);          // only a fresh reading over 15 cm clears it
+  CHECK(f & SF_STOP_FRONT);
+}
+
+TEST(sonar_track_keeps_a_close_reading_when_silent) {
+  uint16_t cm = 0xFFFF;
+  uint32_t age = 0;
+  sonar_track(true, false, 12, 1000, 1020, &cm, &age);   // OK reading at 12 cm
+  CHECK_EQ(cm, 12);
+  CHECK_EQ(age, 20u);
+  sonar_track(false, false, 0, 1000, 1500, &cm, &age);   // the sensor goes silent
+  CHECK_EQ(cm, 12);                                      // the close reading stays, stale
+  CHECK(age > SONAR_FRESH_MS);
+  sonar_track(false, true, 0, 1600, 1610, &cm, &age);    // a fresh FAR (nothing in range) clears it
+  CHECK_EQ(cm, 0xFFFF);
+  CHECK_EQ(age, 10u);
+}
+
 TEST(sonar_schedule) {
   CHECK_EQ(sonar_mask(100, 0), 0b0011);
   CHECK_EQ(sonar_mask(-100, 0), 0b1100);
@@ -289,12 +312,151 @@ TEST(decide_keep_and_holding_change_nothing) {
 
 TEST(hold_capture_uses_last_good_position) {
   int32_t pos[2] = {2100, 1500};
-  bool ok[2] = {true, false};                        // servo 1 missed this tick's reply (review C3)
+  bool seen[2] = {true, true};                       // servo 1 missed this tick's reply (review C3) but was read before
+  bool valid[2] = {false, false};
   int16_t hold[2] = {0, 0};
-  capture_hold(pos, hold, 0, 2);
+  capture_hold(pos, seen, hold, valid, 0, 2);
   CHECK_EQ(hold[0], 2100);
   CHECK_EQ(hold[1], 1500);                           // last good reading, not left at 0
-  (void)ok;
+  CHECK(valid[0] && valid[1]);
+}
+
+TEST(hold_capture_skips_a_servo_never_read) {        // phase 4 review I6: no made-up hold target
+  int32_t pos[2] = {2100, 0};
+  bool seen[2] = {true, false};
+  bool valid[2] = {false, false};
+  int16_t hold[2] = {0, 0};
+  capture_hold(pos, seen, hold, valid, 0, 2);
+  CHECK(valid[0] && !valid[1]);
+  pos[1] = 1800;                                     // its first reply arrives while the group holds
+  seen[1] = true;
+  fill_hold(pos, seen, hold, valid, 0, 2);
+  CHECK(valid[1]);
+  CHECK_EQ(hold[1], 1800);
+}
+
+TEST(torque_limit_zero_means_unchanged) {            // phase 4 review C1: a keep frame must not weaken held arms
+  CHECK_EQ(torque_limit_to_write(0, 600), -1);
+  CHECK_EQ(torque_limit_to_write(600, 600), -1);
+  CHECK_EQ(torque_limit_to_write(700, 600), 700);
+  CHECK_EQ(torque_limit_to_write(50, 600), 100);     // floor 10 %
+}
+
+TEST(heartbeat_expires_and_wraps) {
+  CHECK(!heartbeat_expired(1000, 990, 30000));
+  CHECK(heartbeat_expired(50000, 10000, 30000));
+  CHECK(!heartbeat_expired(5, 0xFFFFFFF0u, 30000));   // micros() wrap
+}
+
+static DriveConfig test_cfg() { return DriveConfig{33.15f, 291.3f, 0.40f, 300, 1000, 5, 20, {1, 1}}; }
+
+static DriveInputs fwd(uint32_t now_us, int32_t el, int32_t er, int16_t v = 200) {
+  DriveInputs in{};
+  in.tf_drive = true;
+  in.counts_per_rev = 1000;
+  in.cmd_v = v;
+  in.enc[0] = el;
+  in.enc[1] = er;
+  in.now_us = now_us;
+  for (int j = 0; j < 4; j++) { in.sonar_cm[j] = 0xFFFF; in.sonar_age_ms[j] = 20; }
+  return in;
+}
+
+// A first-order wheel: counts advance with duty (600 mm/s at full duty, tau 0.1 s); 1000 counts per turn.
+struct Plant { float speed[2] = {0, 0}; float counts[2] = {0, 0}; };
+static void plant_step(Plant &p, const DriveLoop &L, float dt, bool en) {
+  for (int k = 0; k < 2; k++) {
+    float duty = en ? L.duty[k] : 0.0f;
+    p.speed[k] += (600.0f * duty - p.speed[k]) * (dt / 0.1f);
+    p.counts[k] += p.speed[k] * dt / (2.0f * 3.14159265f * 33.15f) * 1000.0f;
+  }
+}
+
+TEST(drive_step_hold_stops_at_once) {                // Review Focus 3, host
+  DriveLoop L;
+  Plant p;
+  uint8_t f = 0, f2 = 0;
+  uint32_t t = 0;
+  bool en = false;
+  for (int k = 0; k < 100; k++) {
+    t += 10000;
+    en = drive_step(L, test_cfg(), fwd(t, (int32_t)p.counts[0], (int32_t)p.counts[1]), &f, &f2);
+    plant_step(p, L, 0.01f, en);
+  }
+  CHECK(en && L.duty[0] > 0.0f);
+  DriveInputs in = fwd(t + 10000, (int32_t)p.counts[0], (int32_t)p.counts[1]);
+  in.holding = true;
+  CHECK(!drive_step(L, test_cfg(), in, &f, &f2));
+  CHECK(L.duty[0] == 0.0f && L.duty[1] == 0.0f && L.v == 0);
+}
+
+TEST(drive_step_ignores_a_stall_and_an_encoder_jump) {   // phase 4 review I3
+  DriveLoop L;
+  Plant p;
+  uint8_t f = 0, f2 = 0;
+  uint32_t t = 0;
+  for (int k = 0; k < 150; k++) {
+    t += 10000;
+    bool en = drive_step(L, test_cfg(), fwd(t, (int32_t)p.counts[0], (int32_t)p.counts[1]), &f, &f2);
+    plant_step(p, L, 0.01f, en);
+  }
+  float before = L.duty[0];
+  t += 300000;                                        // a 300 ms loop stall: the wheels kept turning
+  plant_step(p, L, 0.3f, true);
+  drive_step(L, test_cfg(), fwd(t, (int32_t)p.counts[0], (int32_t)p.counts[1]), &f, &f2);
+  CHECK(L.duty[0] > before - 0.05f);                  // no -40 % kick from a 0.01 s assumption
+  t += 10000;
+  drive_step(L, test_cfg(), fwd(t, 0, 0), &f, &f2);   // ENC ZERO / a jump of thousands of counts
+  CHECK(L.duty[0] > before - 0.05f && L.duty[0] < 0.39f);
+}
+
+TEST(drive_step_trips_a_wheel_that_does_not_follow) {   // phase 4 review I3: dead encoder, stalled or reversed wheel
+  DriveLoop L;
+  uint8_t f = 0, f2 = 0;
+  uint32_t t = 0;
+  bool en = true;
+  for (int k = 0; k < 400 && en; k++) {
+    t += 10000;
+    en = drive_step(L, test_cfg(), fwd(t, 0, 0), &f, &f2);   // the encoders never move
+  }
+  CHECK(!en && L.tripped && (f2 & DF_FAULT));
+  CHECK(!drive_step(L, test_cfg(), fwd(t + 10000, 500, 500), &f, &f2));   // latched until restart
+  L.restart();
+  CHECK(!L.tripped);
+}
+
+TEST(drive_step_motor_stop_latches_the_wheels_off) {   // phase 4 review I4
+  DriveLoop L;
+  uint8_t f = 0, f2 = 0;
+  L.stopped = true;
+  CHECK(!drive_step(L, test_cfg(), fwd(10000, 0, 0), &f, &f2));
+  CHECK(f2 & DF_STOPPED);
+  CHECK(L.duty[0] == 0.0f);
+}
+
+TEST(drive_step_never_creeps_into_a_stale_close_obstacle) {   // phase 4 review I1, end to end
+  DriveLoop L;
+  Plant p;
+  uint8_t f = 0, f2 = 0;
+  uint32_t t = 0;
+  for (int k = 0; k < 3000; k++) {                  // 30 s of full forward stick
+    t += 10000;
+    DriveInputs in = fwd(t, (int32_t)p.counts[0], (int32_t)p.counts[1], 300);
+    in.sonar_cm[0] = 12;
+    in.sonar_age_ms[0] = (k % 24) * 10;               // read every 240 ms: stale for part of each cycle
+    bool en = drive_step(L, test_cfg(), in, &f, &f2);
+    plant_step(p, L, 0.01f, en);
+  }
+  CHECK(p.counts[0] < 5.0f && p.counts[1] < 5.0f);    // it did not move
+}
+
+TEST(state_carries_drive_flags) {
+  State s{};
+  s.flags2 = DF_FAULT | DF_STOPPED;
+  uint8_t out[RT_STATE_SIZE];
+  CHECK_EQ(pack_state(s, out), RT_STATE_SIZE);
+  CHECK_EQ(RT_STATE_SIZE, 96u);
+  CHECK_EQ(out[95], DF_FAULT | DF_STOPPED);
 }
 
 TEST(hold_goal_is_step_limited) {

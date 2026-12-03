@@ -109,10 +109,11 @@ TF_TORQUE_R, TF_TORQUE_L, TF_NECK, TF_DRIVE = 1, 2, 4, 8
 TF_KEEP_R, TF_KEEP_L, TF_KEEP_N = 16, 32, 64   # change nothing in that group, hold its captured pose
 SF_ACTIVE, SF_HOLDING, SF_BUS_ERROR, SF_STOP_FRONT, SF_STOP_BACK, SF_TORQUE_R, SF_TORQUE_L, SF_NECK_TORQUE = (
     1, 2, 4, 8, 16, 32, 64, 128)
+DF_FAULT, DF_STOPPED = 1, 2   # STATE flags2: a wheel tripped / MOTOR STOP during realtime (both latched)
 
 _TARGETS = struct.Struct("<BHB18hHHHHHhh")
-_STATE = struct.Struct("<BHHB18h2i4H18b18BB")
-assert _TARGETS.size == 54 and _STATE.size == 95
+_STATE = struct.Struct("<BHHB18h2i4H18b18BBB")
+assert _TARGETS.size == 54 and _STATE.size == 96
 
 
 @dataclass
@@ -151,10 +152,11 @@ class StateFrame:
     load: list = field(default_factory=lambda: [0] * 18)             # %
     temp: list = field(default_factory=lambda: [0] * 18)             # degrees C
     volt_dv: int = 0
+    flags2: int = 0          # DF_*
 
     def pack(self) -> bytes:
         return _STATE.pack(0x81, self.seq & 0xFFFF, self.echo & 0xFFFF, self.flags, *self.present, *self.enc,
-                           *self.sonar_cm, *self.load, *self.temp, self.volt_dv)
+                           *self.sonar_cm, *self.load, *self.temp, self.volt_dv, self.flags2)
 
     @classmethod
     def parse(cls, b: bytes) -> "StateFrame":
@@ -162,4 +164,4 @@ class StateFrame:
             raise FrameError("not a STATE payload")
         v = _STATE.unpack(b)
         return cls(v[1], v[2], v[3], list(v[4:22]), list(v[22:24]), list(v[24:28]), list(v[28:46]), list(v[46:64]),
-                   v[64])
+                   v[64], v[65])

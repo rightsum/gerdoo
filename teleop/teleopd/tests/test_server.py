@@ -404,3 +404,35 @@ def test_zero_speed_cap_is_a_cap_not_none(rig, world):
     s.core.backend = b
     s.run(0.2)
     assert b.last_targets.max_joint_speed <= 1e-9
+
+
+class UnreadBackend(LinkyBackend):
+    """The real robot right after start: arms out and torqued, but one joint has not answered yet."""
+
+    def __init__(self, robot):
+        super().__init__(robot)
+        self.known = False
+        self.real = None
+
+    def state(self):
+        import dataclasses
+        st = self.robot.state()
+        if self.real is None:
+            self.real = st.arm_q["R"].copy() + 0.3
+        q = dict(st.arm_q)
+        q["R"] = self.real if self.known else st.arm_q["R"]       # unknown: a made-up (fold-like) value
+        return dataclasses.replace(st, arm_q=q, torque={"L": False, "R": True}, neck=(0.25, 0.0) if self.known
+                                   else (0.0, 0.0), known={"L": True, "R": self.known, "N": self.known})
+
+
+def test_hold_waits_for_every_joint_to_be_read(rig, world):
+    """Phase 4 review I6: HOLD and the neck latch capture only poses the robot actually reported."""
+    s = Sim(rig, world)
+    b = UnreadBackend(s.robot)
+    s.core = TeleopCore(ServerConfig(), b, rig, KEY)
+    s.run(0.1)
+    assert s.core.machine.mode == Mode.HOLD
+    b.known = True
+    s.run(0.1)
+    assert np.allclose(b.last_targets.arm_q["R"], b.real)
+    assert b.last_targets.neck == pytest.approx((0.25, 0.0))

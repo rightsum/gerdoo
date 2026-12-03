@@ -75,7 +75,7 @@ def test_state_roundtrip_and_size():
                      sonar_cm=[18, 120, 0xFFFF, 85], load=[i - 9 for i in range(18)], temp=[30 + i for i in range(18)],
                      volt_dv=121)
     b = s.pack()
-    assert len(b) == 95 and b[0] == 0x81
+    assert len(b) == 96 and b[0] == 0x81
     assert T.StateFrame.parse(b) == s
 
 
@@ -94,3 +94,4 @@ def test_cpp_state_fixture_parses():
     s = T.StateFrame.parse(p.read_bytes())
     assert s.seq == 7 and s.echo == 513 and s.present[3] == T.NO_REPLY and s.present[4] == 2004
     assert s.enc == [123456, -654321] and s.sonar_cm == [18, 120, 0xFFFF, 85] and s.load[0] == -9 and s.volt_dv == 121
+    assert s.flags2 == T.DF_STOPPED

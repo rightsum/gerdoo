@@ -25,8 +25,10 @@ bool rtRxOverflow = false;
 uint32_t rtOk = 0, rtBad = 0, rtIgnored = 0, rtLastTickUs = 0, rtLoopMaxUs = 0;
 uint16_t rtSeq = 0;
 int32_t rtPos[RT_SERVOS];
-bool rtPosOk[RT_SERVOS];
+bool rtPosOk[RT_SERVOS];                  // answered this tick
+bool rtSeen[RT_SERVOS];                   // answered at least once since realtime started (rtPos is real)
 int16_t rtHold[RT_SERVOS];
+bool rtHoldValid[RT_SERVOS];              // rtHold came from a real reading
 int8_t rtLoad[RT_SERVOS];
 uint8_t rtTemp[RT_SERVOS];
 uint8_t rtVolt = 0;
@@ -55,6 +57,8 @@ void rtStart() {
   for (int g = 0; g < 3; g++) rtGroups[g] = {g < 2 ? armOn[g] : false, false, false};
   rtApplied = (armOn[0] ? TF_TORQUE_R : 0) | (armOn[1] ? TF_TORQUE_L : 0);
   rtArmTorqueSent = rtGripTorqueSent = 0;
+  for (int i = 0; i < RT_SERVOS; i++) rtSeen[i] = rtHoldValid[i] = false;
+  rtDriveStart();
   Serial.println("RT start");
 }
 
@@ -108,6 +112,7 @@ void rtReadAll() {
     ServoStatus st;
     rtPosOk[i] = parse_present_block(buf, got, RT_SERVO_IDS[i], &st);
     if (!rtPosOk[i]) continue;
+    rtSeen[i] = true;
     rtPos[i] = st.pos_abs;
     rtLoad[i] = (int8_t)st.load_pct;
     rtTemp[i] = st.temp_c;
@@ -135,16 +140,21 @@ void rtSetGroupTorque(int g, bool on) {
   if (g < 2) armBySide(g == 0 ? 'R' : 'L')->torque = on;
 }
 
+// Arm and gripper torque limits from the frame; 0 = unchanged (keep frames: a starting teleopd must not weaken
+// arms another session left held).
 void rtWriteTorqueLimits() {
-  if (rtT.arm_torque == rtArmTorqueSent && rtT.grip_torque == rtGripTorqueSent) return;
+  int arm = torque_limit_to_write(rtT.arm_torque, rtArmTorqueSent);
+  int grip = torque_limit_to_write(rtT.grip_torque, rtGripTorqueSent);
+  if (arm < 0 && grip < 0) return;
   HardwareSerial &s = *armBus();
   for (int i = 0; i < 16; i++) {
-    uint16_t v = constrain(rtIsGrip(i) ? rtT.grip_torque : rtT.arm_torque, 100, 1000);
+    int v = rtIsGrip(i) ? grip : arm;
+    if (v < 0) continue;
     const uint8_t lim[3] = {STS_REG_TORQUE_LIMIT, (uint8_t)(v & 0xFF), (uint8_t)(v >> 8)};
     busWrite(s, RT_SERVO_IDS[i], lim, 3);
   }
-  rtArmTorqueSent = rtT.arm_torque;
-  rtGripTorqueSent = rtT.grip_torque;
+  if (arm >= 0) rtArmTorqueSent = rtT.arm_torque;
+  if (grip >= 0) rtGripTorqueSent = rtT.grip_torque;
 }
 
 void rtTick() {
@@ -155,7 +165,8 @@ void rtTick() {
     bool was = rtGroups[g].applied;
     GroupStep st = decide_group(rtGroups[g], rtT.flags & rtGroupFlag(g), rtT.flags & rtKeepFlag(g), holding);
     if (st.torque != was) rtSetGroupTorque(g, st.torque);
-    if (st.capture) capture_hold(rtPos, rtHold, rtGroupFirst(g), rtGroupSize(g));
+    if (st.capture) capture_hold(rtPos, rtSeen, rtHold, rtHoldValid, rtGroupFirst(g), rtGroupSize(g));
+    fill_hold(rtPos, rtSeen, rtHold, rtHoldValid, rtGroupFirst(g), rtGroupSize(g));   // late first replies
     useHold[g] = st.use_hold;
   }
   rtApplied = 0;
@@ -173,6 +184,7 @@ void rtTick() {
     if (!rtPosOk[i]) { busError = true; continue; }
     int16_t present = (int16_t)rt_mod4096(rtPos[i]);
     bool hold = useHold[rtGroup(i)] || !rtLim[i].known;   // a joint without a stored range only ever holds
+    if (hold && !rtHoldValid[i]) continue;                // never a made-up hold target
     int16_t goal = hold ? hold_goal(rtHold[i], rtLim[i], present, RT_MAX_STEP)
                         : clamp_goal(rtT.goals[i], rtLim[i], present, RT_MAX_STEP);
     int32_t target;
@@ -206,6 +218,7 @@ void rtTick() {
   st.enc[1] = encRight.read();
   for (int j = 0; j < 4; j++) st.sonar_cm[j] = sonarState[j] == SONAR_OK ? (uint16_t)(sonarCm[j] + 0.5f) : 0xFFFF;
   st.volt_dv = rtVolt;
+  st.flags2 = rtTakeDriveFlags2();
   uint8_t pl[RT_STATE_SIZE];
   pack_state(st, pl);
   uint8_t fr[RT_STATE_SIZE * 2 + 8];
@@ -224,7 +237,8 @@ void rtUpdate() {
 bool rtRefuses(const char *c) {
   if (!rtActive) return false;
   if (strncmp(c, "ARM ", 4) == 0) return strstr(c, " STATE") == nullptr && strstr(c, " TORQUE OFF") == nullptr;
-  const char *motion[] = {"SERVO ", "JOINT TEST", "BUS WRITE", "BUS SETID", "NECK RANGE"};
+  // ENC ZERO would look like a wheel jump to the speed loop; PINTEST blocks the loop with delays.
+  const char *motion[] = {"SERVO ", "JOINT TEST", "BUS WRITE", "BUS SETID", "NECK RANGE", "ENC ZERO", "PINTEST"};
   for (const char *m : motion) if (strncmp(c, m, strlen(m)) == 0) return true;
   return strncmp(c, "MOTOR ", 6) == 0 && strcmp(c, "MOTOR STOP") != 0;
 }
@@ -298,11 +312,38 @@ const int8_t WHEEL_DIR[2] = {1, 1};                        // check on blocks: f
 const int DRIVE_EEPROM = 200;                              // magic 0xD5, u32 counts per wheel turn, checksum
 
 uint32_t driveCountsPerRev = 0;
-int16_t rtV = 0, rtW = 0;
-int32_t rtEncPrev[2] = {0, 0};
-bool rtEncPrimed = false;
-uint8_t rtDriveFlags = 0;
-SpeedPI rtPI[2] = {{0.002f, 0.02f, 0.0f, DRIVE_MAX_DUTY}, {0.002f, 0.02f, 0.0f, DRIVE_MAX_DUTY}};
+const DriveConfig RT_DRIVE_CFG = {WHEEL_RADIUS_MM, TRACK_MM, DRIVE_MAX_DUTY, DRIVE_V_MAX, DRIVE_W_MAX,
+                                  DRIVE_V_STEP, DRIVE_W_STEP, {WHEEL_DIR[0], WHEEL_DIR[1]}};
+DriveLoop rtDrive;
+uint8_t rtDriveFlags = 0, rtDriveFlags2 = 0;
+uint16_t rtSonarCm[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+uint32_t rtSonarAge[4] = {100000, 100000, 100000, 100000};
+IntervalTimer rtBeatTimer;
+volatile uint32_t rtDriveBeatUs = 0;
+volatile bool rtWheelsOn = false;
+bool rtBeatStarted = false;
+const uint32_t RT_DRIVE_BEAT_US = 30000;   // no drive tick for 30 ms (a stalled loop): bridges off from the timer
+
+// Runs from a timer interrupt: if the loop stops ticking the wheels (a blocking call), cut the bridges' EN.
+void rtDriveBeatCheck() {
+  if (rtWheelsOn && heartbeat_expired(micros(), rtDriveBeatUs, RT_DRIVE_BEAT_US)) {
+    for (Drive &d : drives) digitalWriteFast(d.en, LOW);
+    rtWheelsOn = false;
+  }
+}
+
+void rtDriveStart() {
+  rtDrive.restart();
+  for (int j = 0; j < 4; j++) { rtSonarCm[j] = 0xFFFF; rtSonarAge[j] = 100000; }
+  if (!rtBeatStarted) rtBeatStarted = rtBeatTimer.begin(rtDriveBeatCheck, 5000);
+}
+
+// MOTOR STOP on the console during realtime: wheels off and latched off until RT STOP / RT RESUME.
+void rtDriveStopLatch() {
+  if (!rtActive) return;
+  rtDrive.stopped = true;
+  rtWheelsOff();
+}
 
 void driveCalLoad() {
   uint8_t b[6];
@@ -328,58 +369,51 @@ void driveCalCmd(const char *args) {
 }
 
 void rtWheelsOff() {
+  rtWheelsOn = false;
   for (Drive &d : drives) {
     d.duty = d.targetDuty = 0;
     driveApply(d);
     digitalWrite(d.en, LOW);
   }
-  rtPI[0].reset();
-  rtPI[1].reset();
-  rtV = rtW = 0;
+  rtDrive.off();
 }
 
+// One wheel tick: src/rt/drive.h drive_step (ramp, the latched stop rule, PI on the measured tick time, trips).
 void rtDriveTick(bool holding) {
-  int32_t e[2] = {encLeft.read(), encRight.read()};
-  float meas[2] = {0.0f, 0.0f};
-  if (rtEncPrimed) {
-    for (int k = 0; k < 2; k++)
-      meas[k] = WHEEL_DIR[k] * wheel_mm_s(e[k] - rtEncPrev[k], (float)driveCountsPerRev, WHEEL_RADIUS_MM, 0.01f);
+  uint32_t now = millis();
+  for (int j = 0; j < 4; j++) {
+    sonar_track(sonarState[j] == SONAR_OK, sonarState[j] == SONAR_FAR, (uint16_t)(sonarCm[j] + 0.5f),
+                sonarReadAt[j], now, &rtSonarCm[j], &rtSonarAge[j]);
   }
-  rtEncPrev[0] = e[0];
-  rtEncPrev[1] = e[1];
-  rtEncPrimed = true;
-  rtDriveFlags = 0;
-  if (holding || !(rtT.flags & TF_DRIVE) || driveCountsPerRev == 0) {   // stop at once, no coasting ramp
-    rtWheelsOff();
+  DriveInputs in{};
+  in.holding = holding;
+  in.tf_drive = rtT.flags & TF_DRIVE;
+  in.counts_per_rev = driveCountsPerRev;
+  in.cmd_v = rtT.drive_v;
+  in.cmd_w = rtT.drive_w;
+  in.enc[0] = encLeft.read();
+  in.enc[1] = encRight.read();
+  in.now_us = micros();
+  for (int j = 0; j < 4; j++) { in.sonar_cm[j] = rtSonarCm[j]; in.sonar_age_ms[j] = rtSonarAge[j]; }
+  bool enable = drive_step(rtDrive, RT_DRIVE_CFG, in, &rtDriveFlags, &rtDriveFlags2);
+  rtDriveBeatUs = micros();
+  if (!enable) {
+    if (rtWheelsOn || drives[0].duty || drives[1].duty) rtWheelsOff();
     return;
   }
-  rtV = ramp(rtV, constrain(rtT.drive_v, -DRIVE_V_MAX, DRIVE_V_MAX), DRIVE_V_STEP);
-  rtW = ramp(rtW, constrain(rtT.drive_w, -DRIVE_W_MAX, DRIVE_W_MAX), DRIVE_W_STEP);
-  uint32_t now = millis();
-  uint16_t cm[4];
-  uint32_t age[4];
-  for (int j = 0; j < 4; j++) {
-    bool fresh = sonarState[j] == SONAR_OK || sonarState[j] == SONAR_FAR;   // FAR = nothing in range
-    cm[j] = sonarState[j] == SONAR_OK ? (uint16_t)(sonarCm[j] + 0.5f) : 0xFFFF;
-    age[j] = fresh ? now - sonarReadAt[j] : 100000;                         // silent sensor: never "clear"
-  }
-  int16_t v = stop_rule(rtV, cm, age, &rtDriveFlags);
-  if (rtDriveFlags & (SF_STOP_FRONT | SF_STOP_BACK)) rtV = v;             // don't keep pushing against it
-  float vl, vr;
-  diff_drive(v, rtW, TRACK_MM, &vl, &vr);
-  float target[2] = {vl, vr};
   for (int k = 0; k < 2; k++) {
-    float duty = rtPI[k].step(target[k], meas[k], 0.01f);
     Drive &d = drives[k];
-    d.duty = (int)(WHEEL_DIR[k] * duty * 4095.0f);
+    d.duty = (int)(WHEEL_DIR[k] * rtDrive.duty[k] * 4095.0f);
     digitalWrite(d.en, HIGH);
     driveApply(d);
   }
+  rtWheelsOn = true;
 }
 
-// The next ultrasonic to fire: while driving, only the pair facing the direction of travel.
+// The next ultrasonic to fire: while driving, only the pair facing the commanded direction of travel (the
+// command, not the ramped speed, so a stopped robot still watches the way the operator pushes).
 uint8_t rtNextSonar(uint8_t i) {
-  uint8_t mask = (rtActive && (rtT.flags & TF_DRIVE)) ? sonar_mask(rtV, rtW) : 0b1111;
+  uint8_t mask = (rtActive && (rtT.flags & TF_DRIVE)) ? sonar_mask(rtT.drive_v, rtT.drive_w) : 0b1111;
   for (uint8_t k = 1; k <= 4; k++) {
     uint8_t j = (i + k) % 4;
     if (mask & (1 << j)) return j;
@@ -388,3 +422,4 @@ uint8_t rtNextSonar(uint8_t i) {
 }
 
 uint8_t rtTakeDriveFlags() { return rtDriveFlags; }
+uint8_t rtTakeDriveFlags2() { return rtDriveFlags2; }

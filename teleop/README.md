@@ -136,7 +136,11 @@ ground.**
    forward to the LiDAR's zero).
 
 Limits: 0.30 m/s, 1.0 rad/s, 0.5 m/s², duty ≤ 40 %; a sonar pair silent for 150 ms caps that direction at 5 cm/s
-instead of trusting it; a watchdog hold stops the wheels at once.
+instead of trusting it, and a reading at or under 15 cm keeps blocking until a fresh one says otherwise; a watchdog
+hold stops the wheels at once, and so does a stalled loop (a 30 ms timer cuts the bridges). `MOTOR STOP` on the
+console during a session latches the wheels off, and a wheel that sits at the duty cap without turning (dead
+encoder, stall, reversed wiring) trips them off; both last until `RT STOP`, `RT RESUME`. `ENC ZERO` and `PINTEST`
+are refused during a session.
 
 ## Controls
 

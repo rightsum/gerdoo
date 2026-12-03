@@ -16,6 +16,13 @@ def _wrap(d: float) -> float:
     return (d + 2048) % 4096 - 2048
 
 
+def torque_limit_to_write(requested: int, sent: int) -> int:
+    """rt_logic.h: 0 means unchanged (keep frames), floor 10 %; -1 = nothing to write."""
+    if requested == 0 or requested == sent:
+        return -1
+    return max(100, min(1000, requested))
+
+
 def decide_group(g: dict, req: bool, keep: bool, holding: bool) -> tuple[bool, bool, bool]:
     """rt_logic.h decide_group: (torque, use_hold, capture); updates g (applied, host_owned, held)."""
     torque, use_hold = g["applied"], False
@@ -39,6 +46,9 @@ class FakeTeensy:
         self.torque = {"R": False, "L": False, "N": False, **(torque or {})}  # torque from the console before realtime
         self.active = False
         self.groups: dict[str, dict] = {}
+        self.seen: set[int] = set()                   # servos read since realtime started
+        self.torque_limit = {"arm": None, "grip": None}   # in the servos' RAM: survives a Teensy reboot
+        self._limit_sent = {"arm": 0, "grip": 0}
         self.deframer = TP.Deframer()
         self.out = bytearray()
         self.targets: TP.TargetsFrame | None = None
@@ -71,6 +81,7 @@ class FakeTeensy:
                 self.groups = {g: {"applied": self.torque[g] and g != "N", "host_owned": False, "held": False}
                                for g in ("R", "L", "N")}
                 self.torque["N"] = False
+                self.seen, self._limit_sent = set(), {"arm": 0, "grip": 0}
 
     def read(self) -> bytes:
         if not self.connected:
@@ -90,6 +101,8 @@ class FakeTeensy:
         self.torque = {"R": False, "L": False, "N": False}
         self.active, self.groups = False, {}
         self.targets, self.last_frame, self.hold, self.out = None, None, {}, bytearray()
+        self.seq, self.enc, self._enc_f, self._enc_written = 0, [0, 0], [0.0, 0.0], [0, 0]
+        self.wheel_v = self.wheel_w = 0.0
 
     def advance(self, dt: float) -> None:
         self.t += dt
@@ -99,12 +112,12 @@ class FakeTeensy:
             self._tick()
 
     def _clamp(self, sid: int, goal: int) -> float:
+        """safety.h clamp_goal: a known range is a wall at both ends; step linearly through it (never round the back)."""
         if sid not in self.limits:
             return self.pos[sid]
         lo, hi = self.limits[sid]
         g = max(lo, min(hi, goal))
-        d = max(-MAX_STEP, min(MAX_STEP, _wrap(g - self.pos[sid])))
-        return (self.pos[sid] + d) % 4096
+        return self.pos[sid] + max(-MAX_STEP, min(MAX_STEP, g - self.pos[sid]))
 
     def _drive(self, t, holding) -> int:
         """The firmware's wheels: ramp, the 15 cm stop, diff drive; stop at once when not allowed."""
@@ -130,31 +143,45 @@ class FakeTeensy:
         return flags
 
     def _hold_goal(self, sid: int) -> float:
-        g = self.hold.get(sid, self.pos[sid])
+        g = self.hold[sid]
         if sid in self.limits:
             lo, hi = self.limits[sid]
             g = max(lo, min(hi, g))
-        return (self.pos[sid] + max(-MAX_STEP, min(MAX_STEP, _wrap(g - self.pos[sid])))) % 4096
+        return self.pos[sid] + max(-MAX_STEP, min(MAX_STEP, g - self.pos[sid]))
 
     def _tick(self) -> None:
         if not self.active:
             return
+        self.seen |= {sid for sid in TP.SERVO_IDS if sid not in self.present_missing}   # rtReadAll
         holding = self.last_frame is None or self.t - self.last_frame > 0.2
         t = self.targets
+        if not holding:                                    # rtWriteTorqueLimits
+            for key, req in (("arm", t.arm_torque), ("grip", t.grip_torque)):
+                w = torque_limit_to_write(req, self._limit_sent[key])
+                if w >= 0:
+                    self.torque_limit[key], self._limit_sent[key] = w, req
         use_hold = {}
         for g in ("R", "L", "N"):
             torque, use_hold[g], capture = decide_group(self.groups[g], bool(t.flags & FLAG[g]),
                                                          bool(t.flags & KEEP[g]), holding)
-            if capture:
-                for i, sid in enumerate(TP.SERVO_IDS):
-                    if GROUP[i] == g:
+            for i, sid in enumerate(TP.SERVO_IDS):
+                if GROUP[i] != g:
+                    continue
+                if capture:                       # rt_logic.h capture_hold: only servos read since start
+                    if sid in self.seen:
                         self.hold[sid] = self.pos[sid]
+                    else:
+                        self.hold.pop(sid, None)
+                elif sid not in self.hold and sid in self.seen:   # fill_hold: a late first reply
+                    self.hold[sid] = self.pos[sid]
             self.torque[g] = torque
         for i, sid in enumerate(TP.SERVO_IDS):
             g = GROUP[i]
             if not self.torque[g] or sid in self.present_missing:
                 continue
             hold = use_hold[g] or sid not in self.limits   # a joint without a stored range only ever holds
+            if hold and sid not in self.hold:              # never a made-up hold target
+                continue
             goal = self._hold_goal(sid) if hold else self._clamp(sid, t.goals[i])
             speed = t.neck_speed if g == "N" else (t.grip_speed if i in (7, 15) else t.arm_speed)
             step = max(speed, 1) * 0.01

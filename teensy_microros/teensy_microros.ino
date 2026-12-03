@@ -1566,6 +1566,11 @@ void driveWatchUpdate() {
 void motorCommand(const char *rest) {
   if (strcmp(rest, "STOP") == 0) {
     for (Drive &d : drives) driveStop(d, "command");
+    if (rtIsActive()) {                       // the realtime loop would re-enable the bridges next tick
+      rtDriveStopLatch();
+      Serial.println("MOTOR stopped (realtime: wheels latched off until RT STOP, RT RESUME)");
+      return;
+    }
     Serial.println("MOTOR stopped");
     return;
   }
@@ -1851,6 +1856,7 @@ void loop() {
       break;
 
     case AGENT_AVAILABLE:
+      if (rtIsActive()) break;                // creating entities blocks for agent round trips: not mid-teleop
       if (createEntities()) {
         agentState = AGENT_CONNECTED;
         agentConnects++;

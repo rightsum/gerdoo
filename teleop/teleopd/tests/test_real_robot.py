@@ -106,19 +106,7 @@ def test_short_usb_gap_keeps_torque():
     run(clock, fake, robot, targets(neck=(0.2, 0.0)), 0.15)
     fake.reconnect()
     run(clock, fake, robot, targets(neck=(0.2, 0.0)), 0.5)
-    assert fake.flags & TP.SF_NECK_TORQUE
-    assert fake.targets.flags & TP.TF_KEEP_N          # masked: keep, never "off"
-
-
-def test_masked_fold_then_limp_does_not_drop():
-    """A masked group stays held even when teleopd later asks for it off (its fold was masked too)."""
-    clock, fake, robot = rig(neck=True)
-    run(clock, fake, robot, targets(neck=(0.2, 0.0), rearm=True), 0.5)
-    fake.disconnect()
-    run(clock, fake, robot, targets(neck=(0.2, 0.0)), 0.15)
-    fake.reconnect()
-    run(clock, fake, robot, targets(neck=None), 0.5)  # teleopd now asks for no neck torque
-    assert fake.flags & TP.SF_NECK_TORQUE
+    assert fake.flags & TP.SF_NECK_TORQUE             # never switched off by the gap
 
 
 def test_no_frames_change_anything_before_the_first_state():
@@ -171,3 +159,57 @@ def test_rearm_is_per_group_and_needs_the_link():
     assert not robot.allowed["N"] and robot.allowed["R"]
     run(clock, fake, robot, targets(neck=(0.2, 0.0), rearm=True), 0.05)
     assert robot.allowed["N"]
+
+
+def test_keep_frames_do_not_weaken_held_arms():
+    """Phase 4 review C1: a new teleopd's keep frames (torque limit 0) leave the old session's limits alone."""
+    arm_cal = ([JointCal(i, f"R_j{i}", 2048, 1, 100, 4000) for i in range(1, 8)]
+               + [JointCal(8, "R_gripper", 2048, 1, 100, 4000)])
+    clock = Clock()
+    fake = FakeTeensy(arm_limits={i: (100, 4000) for i in range(1, 9)})
+    a = RealRobot(fake, Calibration(arm_cal + NECK_CAL), arms=("R",), clock=clock)
+    run(clock, fake, a, targets(torque_r=True, rearm_arms=True), 0.3)
+    assert fake.torque_limit == {"arm": 600, "grip": 400}
+    b = RealRobot(fake, Calibration(arm_cal + NECK_CAL), arms=("R",), clock=clock)   # teleopd restarted
+    assert b.wait_ready(1.0, sleep=lambda dt: (fake.advance(dt), setattr(clock, "t", clock.t + dt)))
+    for _ in range(30):                                  # the new core is still starting: nothing else is sent
+        fake.advance(0.01)
+        clock.t += 0.01
+    assert fake.torque_limit == {"arm": 600, "grip": 400}
+
+
+def test_unread_joint_gets_no_made_up_hold():
+    """Phase 4 review I6: a servo that has not answered yet keeps its pose; teleopd keeps its group meanwhile."""
+    arm_cal = ([JointCal(i, f"R_j{i}", 2048, 1, 100, 4000) for i in range(1, 8)]
+               + [JointCal(8, "R_gripper", 2048, 1, 100, 4000)])
+    clock = Clock()
+    fake = FakeTeensy(arm_limits={i: (100, 4000) for i in range(1, 9)}, torque={"R": True})
+    fake.pos[3] = 2600.0
+    fake.present_missing = {3}
+    robot = RealRobot(fake, Calibration(arm_cal + NECK_CAL), arms=("R",), clock=clock)
+    run(clock, fake, robot, targets(torque_r=True), 0.3)
+    assert fake.targets.flags & TP.TF_KEEP_R and not robot.state().known["R"]
+    fake.present_missing = set()
+    run(clock, fake, robot, targets(torque_r=True), 0.05)
+    assert robot.state().known["R"]
+    assert fake.pos[3] == pytest.approx(2600.0, abs=1.0)
+
+
+def test_masked_group_still_reported_on_follows_requests():
+    """Phase 4 review I7: after a USB gap (no reboot) the folds and the limp after them still go through."""
+    clock, fake, robot = rig(neck=True)
+    run(clock, fake, robot, targets(neck=(0.2, 0.0), rearm=True), 0.5)
+    fake.disconnect()
+    run(clock, fake, robot, targets(neck=(0.2, 0.0)), 0.15)
+    fake.reconnect()
+    run(clock, fake, robot, targets(neck=(-0.2, 0.0)), 0.5)
+    assert robot.state().neck[0] == pytest.approx(-0.2, abs=0.02)   # the masked neck still moves where asked
+    run(clock, fake, robot, targets(neck=None), 0.2)
+    assert not fake.flags & TP.SF_NECK_TORQUE                           # and still goes limp when asked
+
+
+def test_fake_clamps_linearly_like_the_firmware():
+    """Phase 4 review I8: a known range is a wall at its ends; the step goes through the range, not round the back."""
+    fake = FakeTeensy(neck_limits={21: (500, 3596), 22: (1877, 2389)})
+    fake.pos[21] = 600.0
+    assert fake._clamp(21, 3500) == pytest.approx(660.0)
