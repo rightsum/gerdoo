@@ -9,6 +9,7 @@
 #include "src/rt/safety.h"
 #include "src/rt/sts.h"
 #include "src/rt/frames.h"
+#include "src/rt/drive.h"
 
 static std::vector<uint8_t> file_bytes(const char *path) {
   std::ifstream f(path, std::ios::binary);
@@ -189,6 +190,68 @@ TEST(state_pack_for_python) {
   CHECK_EQ(out[0], 0x81);
   FILE *f = fopen("build/teensy_state_cpp.bin", "wb");
   if (f) { fwrite(out, 1, RT_STATE_SIZE, f); fclose(f); }
+}
+
+TEST(diff_drive_kinematics) {
+  float vl, vr;
+  diff_drive(200, 0, 291.3f, &vl, &vr);
+  CHECK(vl == 200.0f && vr == 200.0f);
+  diff_drive(0, 1000, 291.3f, &vl, &vr);          // 1 rad/s counter-clockwise: left back, right forward
+  CHECK(vl < -145.0f && vl > -146.0f && vr > 145.0f && vr < 146.0f);
+}
+
+TEST(wheel_speed_from_counts) {
+  // 1000 counts per turn, r = 33.15 mm: 100 counts in 0.1 s = 0.1 turn/0.1 s = 1 turn/s = 208.3 mm/s
+  float v = wheel_mm_s(100, 1000.0f, 33.15f, 0.1f);
+  CHECK(v > 208.0f && v < 208.6f);
+}
+
+TEST(pi_converges_and_resets) {
+  SpeedPI pi{0.002f, 0.02f, 0.0f, 0.4f};
+  float speed = 0.0f;                              // first-order plant: 600 mm/s at full duty, tau 0.1 s
+  for (int k = 0; k < 300; k++) {
+    float duty = pi.step(200.0f, speed, 0.01f);
+    CHECK(duty <= 0.4f && duty >= -0.4f);
+    speed += (600.0f * duty - speed) * 0.1f;
+  }
+  CHECK(speed > 190.0f && speed < 210.0f);
+  CHECK(pi.step(0.0f, speed, 0.01f) == 0.0f);
+  CHECK(pi.i == 0.0f);
+}
+
+TEST(stop_rule_front_and_back) {
+  uint16_t s[4] = {14, 80, 0xFFFF, 0xFFFF};
+  uint32_t age[4] = {20, 20, 20, 20};
+  uint8_t f = 0;
+  CHECK_EQ(stop_rule(200, s, age, &f), 0);          // forward blocked at 14 cm
+  CHECK(f & SF_STOP_FRONT);
+  f = 0;
+  CHECK_EQ(stop_rule(-200, s, age, &f), -200);      // reverse is free
+  CHECK(!(f & SF_STOP_BACK));
+  uint16_t back[4] = {0xFFFF, 0xFFFF, 90, 12};
+  f = 0;
+  CHECK_EQ(stop_rule(-150, back, age, &f), 0);
+  CHECK(f & SF_STOP_BACK);
+}
+
+TEST(stop_rule_stale_reading_caps_not_trusts) {
+  uint16_t s[4] = {80, 80, 0xFFFF, 0xFFFF};
+  uint32_t age[4] = {400, 400, 20, 20};             // front readings older than 150 ms
+  uint8_t f = 0;
+  CHECK_EQ(stop_rule(250, s, age, &f), 50);         // creep, don't trust
+}
+
+TEST(sonar_schedule) {
+  CHECK_EQ(sonar_mask(100, 0), 0b0011);
+  CHECK_EQ(sonar_mask(-100, 0), 0b1100);
+  CHECK_EQ(sonar_mask(0, 300), 0b1111);
+  CHECK_EQ(sonar_mask(0, 0), 0b1111);
+}
+
+TEST(ramp_limits_change) {
+  CHECK_EQ(ramp(0, 300, 5), 5);
+  CHECK_EQ(ramp(298, 300, 5), 300);
+  CHECK_EQ(ramp(100, -100, 5), 95);
 }
 
 int main() { return run_all_tests(); }
