@@ -17,6 +17,7 @@ static func pills(s: Dictionary, rtt_ms: float) -> Array:
 		return [{"text": "no link", "tone": "muted"}]
 	var mode: int = s.get("mode", 0)
 	var out := []
+	out.append({"text": "Simulator", "tone": "muted"} if int(s.get("flags", 0)) & 4 else {"text": "Robot", "tone": "arms"})
 	out.append({"text": "Neck follows head", "tone": "live"} if s.get("neck_follow", 0) else
 		{"text": "Neck holding", "tone": "muted"})
 	out.append({"text": ARMS_TEXT.get(mode, "Arms ?"), "tone": "muted" if mode == 0 else "arms"})

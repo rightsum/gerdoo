@@ -6,16 +6,17 @@ func _texts(pills: Array) -> Array:
 
 
 func test_pills_following() -> void:
-	var p := HudModel.pills({"mode": 4, "neck_follow": 1, "battery_pct": 94}, 18.4)
-	T.eq(_texts(p), ["Neck follows head", "Arms follow hands", "94%", "18 ms"], "texts")
-	T.eq(p[0].tone, "live", "neck tone")
-	T.eq(p[1].tone, "arms", "arms tone")
+	var p := HudModel.pills({"mode": 4, "neck_follow": 1, "battery_pct": 94, "flags": 0}, 18.4)
+	T.eq(_texts(p), ["Robot", "Neck follows head", "Arms follow hands", "94%", "18 ms"], "texts")
+	T.eq(p[1].tone, "live", "neck tone")
+	T.eq(p[2].tone, "arms", "arms tone")
 
 
 func test_pills_resting() -> void:
-	var p := HudModel.pills({"mode": 0, "neck_follow": 0, "battery_pct": 255}, 30.0)
-	T.eq(_texts(p), ["Neck holding", "Arms resting · limp", "battery ?", "30 ms"], "texts")
-	T.eq(p[1].tone, "muted", "limp is muted")
+	var p := HudModel.pills({"mode": 0, "neck_follow": 0, "battery_pct": 255, "flags": 4}, 30.0)
+	T.eq(_texts(p), ["Simulator", "Neck holding", "Arms resting · limp", "battery ?", "30 ms"], "texts")
+	T.eq(p[0].tone, "muted", "simulator is muted")
+	T.eq(p[2].tone, "muted", "limp is muted")
 
 
 func test_pills_no_link() -> void:
