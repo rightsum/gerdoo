@@ -63,5 +63,9 @@ def write_fixtures(out: Path = FIXTURE_DIR) -> None:
         fk.append({"side": side, "q": [round(float(v), 6) for v in q],
                    "tcp": [round(float(v), 6) for v in arm.fk(np.round(q, 6)).tcp]})
     (out / "fk.json").write_text(json.dumps(fk, indent=1) + "\n")
+    from . import teensy_proto as TP
+    payload = bytes(range(1, 40)) + b"\x00\x00ab" + bytes(range(200, 256))
+    (out / "teensy_wrap.payload.bin").write_bytes(payload)
+    (out / "teensy_wrap.bin").write_bytes(TP.wrap(payload))
     from .test_video import TestPatternCamera
     (out / "tiny_frame.jpg").write_bytes(TestPatternCamera(size=(64, 36)).frame(1, 0.0, 0.0))
