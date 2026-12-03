@@ -109,7 +109,9 @@ def _serve_robot(a) -> int:
 
     arms = {"none": (), "right": ("R",), "both": ("L", "R")}[a.arms_robot]
     rig = Rig.load()
-    robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=arms, neck=True, drive=a.drive)
+    from .battery import BatteryReader
+    robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=arms, neck=True, drive=a.drive,
+                      battery=BatteryReader())
     if not robot.wait_ready(a.ready_timeout):   # the core reads the Teensy's torque state to pick HOLD or LIMP
         print(f"teleopd: no STATE from the Teensy on {a.teensy} within {a.ready_timeout:g} s "
               "(realtime firmware flashed? the -if04 port? another teleopd or watch using it?)", file=sys.stderr)

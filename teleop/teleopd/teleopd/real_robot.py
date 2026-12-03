@@ -70,8 +70,9 @@ class RealRobot:
     is_sim = False
 
     def __init__(self, transport, calibration: Calibration, arms=(), neck: bool = True, clock=time.monotonic,
-                 drive: bool = False):
+                 drive: bool = False, battery=None):
         self.tx, self.cal, self.arms, self.neck, self.clock = transport, calibration, tuple(arms), neck, clock
+        self.battery = battery   # battery.BatteryReader (None: unknown)
         self.drive = drive and calibration.drive is not None
         self.v = self.w = 0.0
         self.pose = [0.0, 0.0, 0.0]
@@ -221,11 +222,12 @@ class RealRobot:
         temps = [s.temp[i] for i in range(16)] if s else [0]
         sonar = {n: (None if s is None or s.sonar_cm[k] == 0xFFFF else s.sonar_cm[k] / 100.0)
                  for k, n in enumerate(("FL", "FR", "BL", "BR"))}
+        bat = self.battery.read() if self.battery is not None else (None, Battery.UNKNOWN)
         return RobotState(t=self.clock(), arm_q=arm_q, grip=grip,
                           torque={"R": bool(flags & TP.SF_TORQUE_R), "L": bool(flags & TP.SF_TORQUE_L)},
                           neck=(self.rad.get("neck_pan", 0.0), self.rad.get("neck_tilt", 0.0)), drive=(self.v, self.w),
                           base_pose=tuple(self.pose), max_servo_temp_c=float(max(temps)), sonar_m=sonar, lidar_mm=None,
-                          battery_pct=None, battery=Battery.UNKNOWN,
+                          battery_pct=bat[0], battery=bat[1],
                           known={g: self.known(g) for g in ("L", "R", "N")})
 
     def neck_at(self, t: float) -> tuple[float, float] | None:
