@@ -44,6 +44,8 @@ def _level(d: float | None) -> AssistLevel:
 
 def drive_assist(v: float, w: float, sonar_m: dict, lidar_front_m: float | None, lidar_back_m: float | None,
                  setting: AssistSetting, max_v: float) -> AssistResult:
+    if v == 0 and w == 0:  # warnings only while the wheels are commanded (spec 6.6)
+        return AssistResult(AssistLevel.CLEAR, 0, None, max_v, 0.0, 0.0)
     if v > 0:
         names, lidar = ("FL", "FR"), lidar_front_m
     elif v < 0:

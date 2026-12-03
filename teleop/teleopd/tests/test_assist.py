@@ -59,3 +59,8 @@ def test_lidar_counts():
 def test_turning_in_place_reports_but_does_not_cap():
     r = run(0.0, {"BL": 0.2}, w=0.5)
     assert r.level == AssistLevel.RED and r.w == 0.5 and r.v == 0.0
+
+
+def test_idle_reports_clear():
+    r = run(0.0, {"FL": 0.1, "BL": 0.2}, w=0.0)
+    assert r.level == AssistLevel.CLEAR and r.side == 0 and r.v == 0.0
