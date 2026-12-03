@@ -1,0 +1,11 @@
+[Unit]
+Description=Gerdoo VR teleoperation (teleopd)
+After=network-online.target
+
+[Service]
+ExecStart=%h/teleop/deploy/run_teleopd.sh
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -106,8 +106,26 @@ Built on branch `feat/vr-teleop` (local commits only), plan
   horizon); manipulation relies on the wrist cameras. More tilt range or a ready pose further forward would fix it.
 - The Quest shows up on USB but "unauthorized": accept "Allow USB debugging" in the headset to install the app.
 
+## 6. Phase 2 (code only, nothing flashed)
+
+- **Firmware realtime link** (`teensy_microros/rt_link.ino`, `src/rt/*.h`): Triple Serial, TARGETS / STATE frames
+  (COBS + CRC-16) on `SerialUSB2`, one SYNC_WRITE and one SYNC_READ per 10 ms for all 18 servos, range clamps and a
+  60-step-per-tick limit (seam-aware), a 200 ms watchdog that holds (goals captured once, never limp), console motion
+  commands refused while it runs, `RT STOP` (torque off, latched) / `RT RESUME` / `RT STATUS`, `NECK RANGE`. The
+  pure modules have host tests (16, clang on the Mac); the sketch compiles with arduino-cli (Teensy core 1.62.0,
+  micro_ros_arduino 2.0.8-humble, with that library's documented Teensy link patch on the Mac).
+- **teleopd on the real robot:** `RealRobot` over the link (tested against `FakeTeensy`, an emulation of the
+  firmware), joint calibration in `~/.config/gerdoo/joint_cal.json`, start in HOLD when the arms report torque (a
+  restarted teleopd never drops them), robot link loss = HOLD, torque masked after a link loss until X or A,
+  Brio MJPEG pass-through tagged with the neck angle at capture. `serve --robot`, `cal-set`, a deploy script that
+  refuses to run without `--i-reassembled-the-robot`.
+- **Phase 1 review fixes** (a fresh reviewer read the whole branch): neck-follow reset on every new headset session,
+  retired sessions can't come back, a dedicated "Fold now", X only with the headset on, IMU-only controller poses
+  and the Quest's system recentre treated as tracking loss, one JPEG decode in flight per camera (the old path
+  leaked every frame), video resets after a teleopd restart and dims when stale.
+
 ## Next
 
-Phase 2 (Teensy realtime mode, STS3215 neck, real head video), 3 (calibration, arms), 4 (wheels, sonar stop on the
-Teensy), 5 (recording, LeRobot v3), 6 (menu proxies, pairing on the robot's screen, bystander stop): code and tests
-only until the robot is reassembled and powered on.
+Phase 3 (joint calibration session, real arms), 4 (wheels, sonar stop on the Teensy), 5 (recording, LeRobot v3),
+6 (menu proxies, pairing on the robot's screen, bystander stop): code and tests only until the robot is reassembled
+and powered on.

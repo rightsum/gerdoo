@@ -7,8 +7,9 @@ head camera pinned in the room, the HUD and the menu, and sends head and control
 Design: [`docs/superpowers/specs/2026-12-03-vr-teleop-quest-native-design.md`](../docs/superpowers/specs/2026-12-03-vr-teleop-quest-native-design.md).
 Plans: `docs/superpowers/plans/2026-12-03-vr-teleop-*.md`.
 
-**Phase 1 (this state): a simulated Gerdoo only.** `teleopd serve --sim` runs the robot in the web demo's room
-(`sim_room.json`); nothing talks to the real robot yet.
+**State:** phase 1 (the app + a simulated Gerdoo) and phase 2 (the realtime Teensy link, the STS3215 neck in it, real
+head video) are written and tested; nothing has been flashed or deployed. `teleopd serve --sim` runs the robot in the
+web demo's room (`sim_room.json`); `teleopd serve --robot` drives the real one (arms off until phase 3).
 
 ## Setup on the Mac
 
@@ -64,6 +65,24 @@ $G --xr-mode off --path teleop/quest-app --resolution 1600x900 -- \
 `--press=name@t` (x y a b l_click r_click l_trig r_trig), `--stick=ry:1.0@2-9`, `--squeeze=r:0.6@11`,
 `--auto-rings` (hands follow the rings), `--look=deg` (turn the view). The pair file for the desktop app is
 `~/Library/Application Support/Godot/app_userdata/Gerdoo Teleop/pair.cfg` (host 127.0.0.1).
+
+## First session on the robot (phase 2: neck and head video)
+
+Someone watches the robot the whole time. Arms stay off (`--arms-robot none`).
+
+1. Install from the Mac: `GERDOO_HOST=user@robot teleop/deploy/install_teleopd.sh --i-reassembled-the-robot`.
+2. On the robot: `cd ~/teensy_microros && make upload && make health`. The firmware is now Triple Serial
+   (console `-if00`, micro-ROS `-if02`, realtime `-if04`); restart `micro-ros-agent` after flashing.
+3. Neck ranges (torque off, the neck moved by hand): read each servo with `BUS POS 21` / `BUS POS 22` at straight
+   ahead and level, then at each limit (pan ±90°, tilt −15° and +30°). Display = reading mod 4096. Store:
+   `NECK RANGE pan <lo> <hi>` and `NECK RANGE tilt <lo> <hi>`.
+4. Sign: turn the neck left by hand; if the pan reading goes up, the pan sign is +1. Tilt up: same for tilt.
+5. Calibration for teleopd:
+   `~/teleop/teleopd/.venv/bin/python -m teleopd cal-set neck_pan --id 21 --center <ahead> --sign <±1> --lo <lo> --hi <hi>`
+   and the same for `neck_tilt --id 22` (center = level).
+6. `systemctl --user start teleopd`; in the headset press A: the neck follows the head; the Brio picture is pinned
+   where the neck pointed. `RT STATUS` on the console shows frames and the loop's longest pass.
+7. Stop: `RT STOP` on the console turns torque off and latches until `RT RESUME`.
 
 ## Controls
 

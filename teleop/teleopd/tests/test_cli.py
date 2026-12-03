@@ -37,3 +37,22 @@ def test_cli_serve_requires_sim_or_robot():
 def test_cli_robot_needs_teensy_port():
     r = subprocess.run([sys.executable, "-m", "teleopd", "serve", "--robot"], capture_output=True, text=True)
     assert r.returncode != 0 and "--teensy" in r.stderr
+
+
+def test_cal_set_writes_a_joint(tmp_path):
+    from teleopd.calibration import Calibration
+    p = tmp_path / "joint_cal.json"
+    for args in (["neck_pan", "--id", "21", "--center", "2050", "--sign", "1", "--lo", "1030", "--hi", "3070"],
+                 ["neck_tilt", "--id", "22", "--center", "2000", "--sign", "-1", "--lo", "1800", "--hi", "2400"]):
+        subprocess.run([sys.executable, "-m", "teleopd", "cal-set", *args, "--file", str(p)], check=True,
+                       capture_output=True)
+    c = Calibration.load(p)
+    assert c.to_display("neck_pan", 0.0) == 2050 and c.to_display("neck_tilt", 0.0) == 2000
+    assert c.joints["neck_tilt"].sign == -1
+
+
+def test_cal_set_refuses_bad_range(tmp_path):
+    r = subprocess.run([sys.executable, "-m", "teleopd", "cal-set", "neck_pan", "--id", "21", "--center", "500",
+                        "--sign", "1", "--lo", "1000", "--hi", "3000", "--file", str(tmp_path / "c.json")],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "center" in r.stderr

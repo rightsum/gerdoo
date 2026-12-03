@@ -106,6 +106,22 @@ def _pair(a) -> int:
     return 0
 
 
+def _cal_set(a) -> int:
+    from .calibration import CAL_PATH, JOINT_FOR_ID, Calibration, JointCal
+    if JOINT_FOR_ID.get(a.id) != a.joint:
+        print(f"teleopd: servo {a.id} is not {a.joint}", file=sys.stderr)
+        return 2
+    if not (0 <= a.lo <= a.center <= a.hi <= 4095) or a.sign not in (1, -1):
+        print("teleopd: need 0 <= lo <= center <= hi <= 4095 and sign 1 or -1", file=sys.stderr)
+        return 2
+    path = Path(a.file) if a.file else CAL_PATH
+    cal = Calibration.load(path)
+    cal.joints[a.joint] = JointCal(a.id, a.joint, a.center, a.sign, a.lo, a.hi)
+    cal.save(path)
+    print(f"{a.joint}: center {a.center}, sign {a.sign:+d}, range {a.lo}..{a.hi} -> {path}")
+    return 0
+
+
 def _fixtures(_a) -> int:
     from .fixtures import FIXTURE_DIR, write_fixtures
     write_fixtures()
@@ -136,6 +152,15 @@ def main(argv=None) -> int:
     q.add_argument("--out", default="pair.cfg")
     q.add_argument("--key-file", default=str(KEY_PATH))
     q.set_defaults(fn=_pair)
+    c = sub.add_parser("cal-set")
+    c.add_argument("joint")
+    c.add_argument("--id", type=int, required=True)
+    c.add_argument("--center", type=int, required=True)
+    c.add_argument("--sign", type=int, required=True)
+    c.add_argument("--lo", type=int, required=True)
+    c.add_argument("--hi", type=int, required=True)
+    c.add_argument("--file", default=None)
+    c.set_defaults(fn=_cal_set)
     f = sub.add_parser("fixtures")
     f.set_defaults(fn=_fixtures)
     a = p.parse_args(argv)
