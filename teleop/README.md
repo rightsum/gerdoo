@@ -7,9 +7,9 @@ head camera pinned in the room, the HUD and the menu, and sends head and control
 Design: [`docs/superpowers/specs/2026-12-03-vr-teleop-quest-native-design.md`](../docs/superpowers/specs/2026-12-03-vr-teleop-quest-native-design.md).
 Plans: `docs/superpowers/plans/2026-12-03-vr-teleop-*.md`.
 
-**State:** phases 1–4 are written and tested: the app and a simulated Gerdoo, the realtime Teensy link with the
-neck and head video, arm calibration and the real arms, the wheels with the ultrasonic stop on the Teensy and the
-real LiDAR. Nothing has been flashed or deployed. `teleopd serve --sim` runs the robot in the web demo's room
+**State:** phases 1–5 are written and tested: the app and a simulated Gerdoo, the realtime Teensy link with the
+neck and head video, arm calibration and the real arms, the wheels with the ultrasonic stop on the Teensy, the
+real LiDAR, and recording LeRobot datasets. Nothing has been flashed or deployed. `teleopd serve --sim` runs the robot in the web demo's room
 (`sim_room.json`); `teleopd serve --robot` drives the real one.
 
 ## Setup on the Mac
@@ -142,12 +142,39 @@ console during a session latches the wheels off, and a wheel that sits at the du
 encoder, stall, reversed wiring) trips them off; both last until `RT STOP`, `RT RESUME`. `ENC ZERO` and `PINTEST`
 are refused during a session.
 
+## Recording (phase 5)
+
+Every session can become training data in the **LeRobot dataset v3.0** format (30 fps).
+
+- **B** starts an episode (a red `REC m:ss` pill); **B** again stops it, then point at **Save episode** or
+  **Discard** under the view and pull the trigger. An episode also stops when the headset or the robot link goes,
+  and at 5 minutes; a stopped episode survives a teleopd restart and is offered again.
+- The task: Menu › Recording lists the tasks from `~/.config/gerdoo/tasks.txt` on the robot (one per line, `#`
+  for comments); pick one before pressing B. Without the file the task is "Gerdoo teleoperation".
+- What is stored per frame: `observation.state` and `action` (20 values each: left arm 7 joints, left gripper
+  0–1, right arm, right gripper, neck pan and tilt, base speed and turn rate; the action is what teleopd commanded),
+  `ee_pose` (both grippers' positions and orientations from forward kinematics), `frame_repeat` (1 where a camera
+  had no new picture), and one video per camera (`observation.images.head`, `.left_wrist`, `.right_wrist`, h264).
+- Where: `~/gerdoo-data/lerobot/gerdoo-robot/` on the robot (`--record-root`, `--dataset`; the simulator writes
+  `gerdoo-sim`). Recording is refused under 2 GB free. `--no-record` turns B off.
+- Copy to the Mac and load:
+
+```bash
+rsync -a user@robot:gerdoo-data/lerobot/ ~/gerdoo-data/lerobot/
+# with lerobot installed (Python >= 3.12):
+python -c "from lerobot.datasets.lerobot_dataset import LeRobotDataset as D; d = D('local/gerdoo-robot', root='$HOME/gerdoo-data/lerobot/gerdoo-robot'); print(len(d), d.meta.total_episodes)"
+```
+
+A dataset keeps one camera set: recording with other cameras (say, the wrist cameras unplugged) needs another
+`--dataset` name. The writer is our own (`teleopd/lerobot_writer.py`, pyarrow + ffmpeg) because lerobot needs
+Python 3.12 and torch; it was checked against lerobot 0.7.0's loader.
+
 ## Controls
 
 | Input | Left hand | Right hand |
 |---|---|---|
 | X / A | arms mode on / off | neck-follow on / off |
-| Y / B | menu | record (phase 5) |
+| Y / B | menu | record: start / stop an episode |
 | Stick | turn | drive forward / back |
 | Stick press | emergency hold | recentre the view |
 | Squeeze | left gripper, proportional | right gripper, proportional |

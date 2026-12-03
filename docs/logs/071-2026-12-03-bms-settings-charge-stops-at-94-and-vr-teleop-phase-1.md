@@ -197,7 +197,22 @@ a test that failed first:
 - Wheel and encoder directions were never confirmed by eye (log 046). The README's "Wheels" steps check both per
   wheel on blocks before any drive; a wheel whose motor and encoder disagree must have its motor leads swapped.
 
+## 9. Phase 5 (code only): recording LeRobot datasets
+
+- B starts and stops an episode; Save or Discard under the view; the task comes from a list on the robot
+  (Menu › Recording). Rows at exactly 30 fps on teleopd's 100 Hz loop: measured state, commanded action, both
+  grippers' poses, and the newest frame of each camera (a camera with nothing new repeats its last frame and the row
+  says so). JPEGs are written by a background thread; Save encodes the videos with ffmpeg in the background.
+- The dataset is LeRobot v3.0. lerobot itself needs Python 3.12 and torch, and the Jetson runs 3.10, so the writer
+  is our own (pyarrow + ffmpeg), built from the format as lerobot 0.7.0's source reads it
+  (`docs/superpowers/specs/2026-12-03-lerobot-v3-format-notes.md`). Checked once with the real lerobot 0.7.0 in a
+  throwaway environment on the Mac: the writer's tests pass under lerobot, and an episode recorded through the app
+  in the simulator loads and every frame decodes within lerobot's timestamp tolerance.
+- A save that fails (disk full, ffmpeg) leaves the dataset as it was and keeps the episode on disk; a stopped
+  episode survives a teleopd restart.
+- Python 237 tests (one more runs only where lerobot is installed), Godot 55.
+
 ## Next
 
-Phase 5 (recording, LeRobot v3) and 6 (menu proxies, pairing on the robot's screen, bystander stop): code and tests
-only until the robot is reassembled and powered on.
+Phase 6 (menu proxies, pairing on the robot's screen, bystander stop, latency): code and tests only until the robot
+is reassembled and powered on.
