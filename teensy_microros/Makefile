@@ -42,7 +42,7 @@ ifeq ($(PORT),)
   PORT := $(shell ls /dev/ttyACM* 2>/dev/null | head -n 1)
 endif
 
-.PHONY: all compile upload monitor health ports clean info
+.PHONY: all compile upload monitor health ports clean info host-test
 
 all: upload health
 
@@ -94,6 +94,12 @@ health:
 monitor:
 	@test -n "$(PORT)" || { echo "No serial port. Board is probably in RawHID — run 'make ports'."; exit 1; }
 	@python3 health_check.py --port $(PORT) --baud $(BAUD) --monitor 10
+
+# Host tests of the pure realtime modules (rt/*.h), compiled for the machine running make.
+host-test:
+	@mkdir -p $(BUILD_DIR)
+	clang++ -std=c++17 -Wall -Wextra -I. tests/host_tests.cpp -o $(BUILD_DIR)/host_tests
+	$(BUILD_DIR)/host_tests
 
 clean:
 	rm -rf $(BUILD_DIR)
