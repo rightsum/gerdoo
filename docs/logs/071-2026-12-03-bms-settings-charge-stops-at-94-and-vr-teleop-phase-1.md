@@ -247,6 +247,19 @@ offered again.
 - Python 280 tests, Godot 65, robot-face 233 (2 failures on the Mac only: the reactor screen's font exists only on
   the robot).
 
+### Phase 6 review
+
+The fresh reviewer said "not ready": two ways for anyone on the home network to get the key and drive the robot.
+The panel's public state (and its live stream) carried the pairing code; and since a broadcast opened a window
+and five wrong guesses simply produced a new code, the code could be guessed in minutes. Now the code only goes to
+the robot's own screen, a code appears only after a person taps "A VR headset wants to pair" on that screen, five
+wrong codes close pairing until the next tap, and both the touchscreen and the headset show the same 4-digit
+number for the headset's key, to compare (the README says so). Also fixed: the Battery page could crash teleopd
+while the battery bridge had no reading yet; the first recording into a new dataset still paused the loop; the
+stop button could disappear after a panel restart or a failed release; a teleopd started while the Teensy was
+latched by the stop crash-looped (it now starts stopped and waits for the release).
+Python 291 tests, Godot 67, robot-face 237 (the same 2 Mac-only font failures).
+
 ## Next
 
 Everything is code and tests until the robot is reassembled and powered on. Then, in order, each step with the
