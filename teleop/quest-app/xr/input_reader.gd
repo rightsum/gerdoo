@@ -9,21 +9,22 @@ extends Node
 
 signal pressed(button: String)
 
-const NAMES := ["x", "y", "a", "b", "l_click", "r_click", "l_trig", "r_trig"]
+const NAMES := ["x", "y", "a", "b", "l_click", "r_click", "l_trig", "r_trig", "fold"]
+const RECENTER_HOLD_S := 0.3
 
 var focused := false
 var visible := false
 var desktop := {}  # set by DesktopDriver when OpenXR is not running
 var _inject := 0
 var _inject_frames := 0
+var _recentered_at := -100.0
 var _prev_bits := 0
 
 
 static func pack_buttons(b: Dictionary) -> int:
 	var bits := 0
-	var order := ["x", "y", "a", "b", "l_click", "r_click", "l_trig", "r_trig"]
-	for i in order.size():
-		if b.get(order[i], false):
+	for i in NAMES.size():
+		if b.get(NAMES[i], false):
 			bits |= 1 << i
 	return bits
 
@@ -42,6 +43,11 @@ static func edges(prev_bits: int, bits: int) -> Array:
 	return out
 
 
+## A controller counts as tracked only while optically tracked: IMU-only poses drift, then snap back.
+static func hand_tracked(has_data: bool, confidence: int) -> bool:
+	return has_data and confidence == XRPose.XR_TRACKING_CONFIDENCE_HIGH
+
+
 static func flags(is_focused: bool, head: bool, l: bool, r: bool) -> int:
 	return (1 if is_focused else 0) | (2 if head else 0) | (4 if l else 0) | (8 if r else 0)
 
@@ -56,18 +62,29 @@ func _ready() -> void:
 		xr.session_focussed.connect(func(): focused = true; visible = true)
 		xr.session_visible.connect(func(): focused = false; visible = true)
 		xr.session_stopping.connect(func(): focused = false; visible = false)
+		# A system recentre (long-press Meta) shifts every pose: report nothing as tracked for a moment (teleopd
+		# holds the arms and the neck), then recentre teleopd's operator frame.
+		xr.pose_recentered.connect(func():
+			_recentered_at = Time.get_ticks_msec() / 1000.0
+			inject("r_click"))
 
 
 func _hand(c: XRController3D) -> Array:
 	var t := c.transform
 	var q := t.basis.get_rotation_quaternion()
-	var ok := c.get_has_tracking_data() and pose_ok(t.origin, q)
+	var pose := c.get_pose()
+	var conf := pose.tracking_confidence if pose else XRPose.XR_TRACKING_CONFIDENCE_NONE
+	var ok := hand_tracked(c.get_has_tracking_data(), conf) and pose_ok(t.origin, q) and not _recentering()
 	return [t.origin if ok else Vector3.ZERO, q if ok else Quaternion.IDENTITY, ok]
+
+
+func _recentering() -> bool:
+	return Time.get_ticks_msec() / 1000.0 - _recentered_at < RECENTER_HOLD_S
 
 
 func control_fields() -> Dictionary:
 	var head_q := camera.transform.basis.get_rotation_quaternion()
-	var head_ok := pose_ok(camera.transform.origin, head_q)
+	var head_ok := pose_ok(camera.transform.origin, head_q) and not _recentering()
 	var l := _hand(left)
 	var r := _hand(right)
 	var buttons := pack_buttons({

@@ -238,3 +238,58 @@ def test_rings_carry_comfort_offset(rig, world):
     tcp = rig.arm("R").fk(s.robot.state().arm_q["R"]).tcp
     assert st.ring_R[:3] == pytest.approx(list(tcp - rig.head_rest() + RING_OFFSET), abs=1e-5)
     assert RING_OFFSET[0] > 0 and RING_OFFSET[2] < 0  # further forward and lower than the robot's own geometry
+
+
+def test_new_session_resets_neck_follow(rig, world):
+    """Final review #1: neck-follow must be off at every connect, even after a previous session turned it on."""
+    s = Sim(rig, world)
+    s.run(0.2)
+    s.press(P.B_A)
+    assert s.hs.last.neck_follow == 1
+    nonce = s.hs.c.nonce
+    s.hs = FakeHeadset(KEY, session=0x5E55)
+    s.hs.c.nonce = nonce
+    s.hs.look(60)
+    st = s.run(0.6)
+    assert st.neck_follow == 0
+    assert abs(s.robot.state().neck[0]) < 0.02
+
+
+def test_retired_session_rejected(rig, world):
+    """Final review #2: a late packet from a replaced session must not take the gate back."""
+    s = Sim(rig, world)
+    s.run(0.2)
+    old = FakeHeadset(KEY, session=s.hs.c.session)
+    old.c = P.ControlPacket(**vars(s.hs.c))
+    nonce = s.hs.c.nonce
+    s.hs = FakeHeadset(KEY, session=0x5E55)
+    s.hs.c.nonce = nonce
+    s.run(0.2)
+    old.c.seq += 1000
+    old.c.nonce = s.hs.c.nonce
+    s.core.on_packet(old.control_bytes(1), ADDR, s.t)
+    assert s.core.gate.session == 0x5E55
+
+
+def test_client_ip_not_hijacked_by_replay(rig, world):
+    """Final review #11: replies go to the address of the newest accepted packet only."""
+    s = Sim(rig, world)
+    s.run(0.2)
+    replay = s.hs.control_bytes(1)
+    s.run(0.1)
+    s.core.on_packet(replay, ("10.6.6.6", 40000), s.t)  # stale seq, other address
+    assert s.core.client_ip == ADDR[0]
+
+
+def test_head_untracked_holds_neck(rig, world):
+    """Final review #7: a packet without head tracking must not steer the neck or recentre."""
+    s = Sim(rig, world)
+    s.run(0.2)
+    s.press(P.B_A)
+    s.hs.look(20)
+    s.run(0.5)
+    pan = s.robot.state().neck[0]
+    s.hs.c.flags &= ~P.F_HEAD
+    s.hs.c.head_quat = [0.0, 0.0, 0.0, 1.0]
+    s.run(0.5)
+    assert s.robot.state().neck[0] == pytest.approx(pan, abs=0.01)

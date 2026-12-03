@@ -66,6 +66,7 @@ class ControlPacket:
 # flag and button bits
 F_FOCUSED, F_HEAD, F_LEFT, F_RIGHT = 1, 2, 4, 8
 B_X, B_Y, B_A, B_B, B_LCLICK, B_RCLICK, B_LTRIG, B_RTRIG = 1, 2, 4, 8, 16, 32, 64, 128
+B_FOLD = 256  # not a physical button: the menu's "Fold now"
 
 
 def pack_control(c: ControlPacket, key: bytes) -> bytes:
@@ -286,11 +287,14 @@ class SessionGate:
         self.nonces = nonces
         self.session: int | None = None
         self.last_seq = -1
+        self.retired: list[int] = []  # replaced sessions never come back (late or replayed packets)
 
     def accept(self, c: ControlPacket, now: float) -> str:
-        if not self.nonces.valid(c.nonce, now):
+        if not self.nonces.valid(c.nonce, now) or c.session in self.retired:
             return "reject"
         if c.session != self.session:
+            if self.session is not None:
+                self.retired = (self.retired + [self.session])[-64:]
             self.session, self.last_seq = c.session, c.seq
             return "new"
         if c.seq <= self.last_seq:

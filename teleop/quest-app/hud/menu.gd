@@ -113,7 +113,7 @@ func show_section(s: String) -> void:
 			_slider("Max joint speed", Settings.MAX_JOINT_SPEED, 30, 270, 10, "%d°/s")
 			_slider("Hand-to-gripper scale", Settings.ARM_SCALE, 0.5, 1.5, 0.05, "%.2f×")
 			_slider("Grip force cap", Settings.GRIP_FORCE_CAP, 0.1, 1.0, 0.05, "%d%%", 100.0)
-			_button("Fold now (same as X off)", func(): if int(link.last_state.get("mode", 0)) in [1, 2, 3, 4, 6]: input.inject("x"))
+			_button("Fold now", func(): input.inject("fold"))
 			_content.add_child(UI.para("Calibration and joint limits stay in the web panel for now.", 560))
 		"Neck & camera":
 			_button("Neck follows head: on / off (A)", func(): input.inject("a"))

@@ -23,3 +23,13 @@ func test_press_edges() -> void:
 	T.eq(InputReader.edges(0, 0x29), ["x", "b", "r_click"], "rising edges")
 	T.eq(InputReader.edges(0x29, 0x29), [], "held is not a press")
 	T.eq(InputReader.edges(0x29, 0x08), [], "release is not a press")
+
+
+func test_fold_is_a_button_bit() -> void:
+	T.eq(InputReader.pack_buttons({"fold": true}), 256, "bit 8, the menu's Fold now")
+
+
+func test_hand_tracked_needs_high_confidence() -> void:
+	T.ok(InputReader.hand_tracked(true, XRPose.XR_TRACKING_CONFIDENCE_HIGH), "optically tracked")
+	T.ok(not InputReader.hand_tracked(true, XRPose.XR_TRACKING_CONFIDENCE_LOW), "IMU only: not tracked")
+	T.ok(not InputReader.hand_tracked(false, XRPose.XR_TRACKING_CONFIDENCE_HIGH), "no data")

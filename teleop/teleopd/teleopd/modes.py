@@ -86,6 +86,7 @@ class Inputs:
     arms_at_target: bool
     max_servo_temp_c: float
     battery: Battery
+    fold: bool = False  # the menu's "Fold now": fold from any arms-out mode
 
 
 @dataclass
@@ -117,6 +118,12 @@ class ModeMachine:
         self.started = False
         self.charging_noted = False
 
+    def new_session(self) -> None:
+        """A different headset session took over: nothing it does may inherit the old one's state."""
+        self.neck_follow = False
+        self.drive_block = True
+        self.started = False  # repeats "Press A to let the neck follow your head"
+
     def _go(self, mode: Mode, t: float) -> None:
         self.mode = mode
         if mode == Mode.HOLD:
@@ -140,7 +147,7 @@ class ModeMachine:
 
         # battery lock: nothing new moves
         if locked and self.mode != Mode.LOCKED:
-            self.locked_arm = ArmCmd.LIMP if self.mode in (Mode.LIMP, Mode.FOLDING) else ArmCmd.HOLD
+            self.locked_arm = ArmCmd.LIMP if self.mode == Mode.LIMP else ArmCmd.HOLD  # mid-fold arms are out
             self.locked_since = t
             self.mode = Mode.LOCKED
             notes.append(N_LOCKED)
@@ -174,8 +181,10 @@ class ModeMachine:
                 self._go(Mode.HOLD, t)
                 notes.append(N_HOLD_TRACKING)
 
-        # X
-        if i.x and self.mode != Mode.LOCKED:
+        # fold request (menu) and X; both only from an operator who can see (link up, headset on)
+        if i.fold and i.link_ok and i.focused and self.mode in ARMS_OUT:
+            self._go(Mode.FOLDING, t)
+        elif i.x and i.link_ok and i.focused and self.mode != Mode.LOCKED:
             if self.mode in (Mode.LIMP, Mode.HOLD) and x_blocked:
                 notes.append(N_X_BLOCKED)
             elif self.mode == Mode.LIMP or self.mode == Mode.FOLDING:

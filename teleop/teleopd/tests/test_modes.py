@@ -7,7 +7,7 @@ from teleopd.modes import ArmCmd, Battery, Inputs, Mode, ModeMachine, NeckCmd
 
 BASE = Inputs(t=0.0, link_ok=True, focused=True, tracked_L=True, tracked_R=True, x=False, a=False, l_click=False,
               r_click=False, sticks_centered=True, hands_matched=False, hands_still=False, arms_at_target=False,
-              max_servo_temp_c=35.0, battery=Battery.NORMAL)
+              max_servo_temp_c=35.0, battery=Battery.NORMAL, fold=False)
 
 
 class Run:
@@ -192,3 +192,45 @@ def test_unknown_battery_allows():
     r = Run()
     out = r.step(0.01, battery=Battery.UNKNOWN, x=True)
     assert out.mode == Mode.UNFOLDING and out.drive_allowed
+
+
+def test_fold_request_from_hold():
+    """Final review #3: the menu's Fold now must fold from any arms-out mode, never start matching."""
+    r = Run()
+    r.follow()
+    r.step(0.01, l_click=True)
+    assert r.out.mode == Mode.HOLD
+    assert r.step(0.01, fold=True).mode == Mode.FOLDING
+    r2 = Run()
+    r2.step(0.01, x=True)
+    assert r2.step(0.01, fold=True).mode == Mode.FOLDING
+    r3 = Run()
+    assert r3.step(0.01, fold=True).mode == Mode.LIMP  # nothing to fold
+
+
+def test_x_ignored_when_unfocused():
+    """Final review #8: X with the headset off does nothing."""
+    r = Run()
+    assert r.step(0.01, x=True, focused=False).mode == Mode.LIMP
+    assert r.step(0.01, x=True, link_ok=False).mode == Mode.LIMP
+
+
+def test_battery_lock_during_fold_holds_first():
+    """Final review #9: a battery lock mid-fold must not drop the arms from mid-air."""
+    r = Run()
+    r.follow()
+    r.step(0.01, x=True)
+    assert r.out.mode == Mode.FOLDING
+    out = r.step(0.01, battery=Battery.STRANDED)
+    assert out.mode == Mode.LOCKED and out.arm == ArmCmd.HOLD
+    assert r.step(120.0, battery=Battery.STRANDED).arm == ArmCmd.LIMP
+
+
+def test_new_session_reset():
+    r = Run()
+    r.step(0.01, a=True)
+    assert r.out.neck_follow
+    r.m.new_session()
+    out = r.step(0.01, sticks_centered=False)
+    assert not out.neck_follow and not out.drive_allowed and "Press A" in texts(out)
+    assert r.step(0.01).drive_allowed

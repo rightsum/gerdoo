@@ -64,3 +64,26 @@ func test_room_loads() -> void:
 	var room := SimRoom.load_room("res://assets/sim_room.json")
 	T.eq(room.boxes.size(), 15, "boxes")
 	T.eq(room.cylinders.size(), 3, "cylinders")
+
+
+func test_assembler_resets_after_sender_restart() -> void:
+	var a := FrameAssembler.new()
+	a.add(_frag(5000, 0, 1, PackedByteArray([1])))
+	T.ok(not a.add(_frag(1, 0, 1, PackedByteArray([2]))).is_empty(), "a restarted sender's frame 1 is shown")
+
+
+func test_decode_queue_one_in_flight_newest_wins() -> void:
+	var q := DecodeQueue.new()
+	q.offer(0, {"frame_id": 1})
+	T.eq(int(q.take(0).frame_id), 1, "first frame starts")
+	q.offer(0, {"frame_id": 2})
+	q.offer(0, {"frame_id": 3})
+	T.ok(q.take(0).is_empty(), "one decode in flight per camera")
+	q.done(0)
+	T.eq(int(q.take(0).frame_id), 3, "only the newest pending frame is decoded")
+	T.ok(q.take(1).is_empty(), "other camera idle")
+
+
+func test_patch_dims_when_stale() -> void:
+	T.near(HeadPatch.dim_for_age(0.1), 1.0, 1e-9, "fresh")
+	T.near(HeadPatch.dim_for_age(0.5), 0.35, 1e-9, "stale picture is dimmed")

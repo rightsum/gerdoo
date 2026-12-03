@@ -7,8 +7,14 @@ var _cur := {}
 var _last := {}
 
 
+const RESTART_GAP := 1000  # a frame id this far below the last shown means the sender restarted
+
+
 func add(f: Dictionary) -> Dictionary:
 	var cam: int = f.cam
+	if _last.has(cam) and f.frame_id + RESTART_GAP < _last[cam]:
+		_last.erase(cam)
+		_cur.erase(cam)
 	if _last.has(cam) and f.frame_id <= _last[cam]:
 		return {}
 	var c = _cur.get(cam)

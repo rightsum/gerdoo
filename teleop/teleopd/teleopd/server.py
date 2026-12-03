@@ -103,19 +103,23 @@ class TeleopCore:
                 return
         except (P.AuthError, P.FormatError):
             return
-        self.client_ip = addr[0]
         verdict = self.gate.accept(c, now)
         if verdict == "reject":
-            if self.ctrl is None:
+            if self.gate.session is None:  # a hello before any session: answer it so the app learns a nonce
                 self.hello = c
+                self.client_ip = addr[0]
             return
+        self.client_ip = addr[0]  # replies go to the newest accepted packet's address
         if verdict == "new":
             if self.ctrl is not None:
                 self.session_changed = True
+                self.machine.new_session()
             for m in self.mappers.values():
                 m.engaged = False
             self.prev_buttons = c.buttons
-            self.frame.recenter(c.head_pos, c.head_quat)  # the HUD and rings start in front of the operator
+            self.pending_edges = 0
+            if c.flags & P.F_HEAD:
+                self.frame.recenter(c.head_pos, c.head_quat)  # the HUD and rings start in front of the operator
         else:
             self.pending_edges |= c.buttons & ~self.prev_buttons
             self.prev_buttons = c.buttons
@@ -165,6 +169,7 @@ class TeleopCore:
         link_ok = c is not None and now - self.t_ctrl <= self.timing.link_timeout and not self.session_changed
         self.session_changed = False
         focused = bool(c and c.flags & P.F_FOCUSED)
+        head_ok = bool(c and c.flags & P.F_HEAD)
         tracked = {"L": "L" not in cfg.arms or bool(c and c.flags & P.F_LEFT),
                    "R": "R" not in cfg.arms or bool(c and c.flags & P.F_RIGHT)}
         edges, self.pending_edges = self.pending_edges, 0
@@ -186,8 +191,8 @@ class TeleopCore:
             x=bool(edges & P.B_X), a=bool(edges & P.B_A), l_click=bool(edges & P.B_LCLICK),
             r_click=bool(edges & P.B_RCLICK), sticks_centered=sticks, hands_matched=hands_matched,
             hands_still=hands_still, arms_at_target=at_target, max_servo_temp_c=rs.max_servo_temp_c,
-            battery=rs.battery))
-        if o.recenter and c is not None:
+            battery=rs.battery, fold=bool(edges & P.B_FOLD)))
+        if o.recenter and c is not None and head_ok:
             self.frame.recenter(c.head_pos, c.head_quat)
         for n in o.notes:
             self.note_counter += 1
@@ -238,7 +243,7 @@ class TeleopCore:
 
         # neck
         nc = NeckConfig()
-        if o.neck == NeckCmd.FOLLOW and c is not None:
+        if o.neck == NeckCmd.FOLLOW and c is not None and head_ok:
             self.neck_target = head_to_neck(c.head_quat, self.frame, self.neck_target, dt, nc)
         elif o.neck == NeckCmd.FORWARD:
             step = nc.max_rate * dt
