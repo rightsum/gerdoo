@@ -168,6 +168,30 @@ Fixed, each with a test that failed first:
   older than 0.5 s.
 - Python 189 tests, host C++ 29, scan_bridge 4; firmware compiles. Not flashed.
 
+### Phase 3 and phase 4 reviews
+
+Two fresh reviewers read phases 3 and 4. Both said "with fixes"; everything Critical or Important is fixed, each with
+a test that failed first:
+
+- **Calibration:** `cal-arm` no longer writes a calibration that failed its own span check (`--accept-mismatch`
+  to override), refuses a joint that did not answer, one never calibrated multi-turn, or a range not centred on
+  2048, and prints each joint's angle now beside its fold angle. The span check could never see a wrong sign (the
+  README claimed it could); the arm resting folded now shows it.
+- **Ports and cameras:** the realtime and console ports open for one program at a time (`watch` next to `serve`
+  fought over the arm); an unplugged camera no longer spins a core and is reopened; wrist views dim when stale.
+- **A restart weakening held arms:** a starting teleopd's first frames set every arm servo's torque limit to 10 %.
+  0 now means "unchanged".
+- **The 15 cm stop:** a close reading that went stale stopped counting, so the robot could creep into the obstacle
+  at 5 cm/s. A close reading now blocks until a fresh reading says otherwise.
+- **The wheel loop:** one pure, host-tested step; it uses the real tick time, ignores encoder jumps, trips a wheel
+  that sits at the duty cap without turning, and `MOTOR STOP` latches; a 30 ms timer cuts the bridges if the loop
+  stalls.
+- **Holds:** no servo gets a hold target before it has answered once (one missed first reply used to walk it to
+  its lower limit); teleopd holds a group until every joint is known.
+- **Folds after a USB gap:** the masking from the phase 2 fixes blocked every fold (2 min, 60 °C, battery, "Fold
+  now") after any gap; now only a group the Teensy reports off stays off until X/A.
+- Python 204 tests, host C++ 40; the firmware compiles. Nothing flashed.
+
 ### For the user
 
 - Wheel and encoder directions were never confirmed by eye (log 046). The README's "Wheels" steps check both per
