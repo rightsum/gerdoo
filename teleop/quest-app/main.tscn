@@ -1,4 +1,4 @@
-[gd_scene load_steps=8 format=3]
+[gd_scene load_steps=11 format=3]
 
 [ext_resource type="Script" path="res://main.gd" id="1"]
 [ext_resource type="Script" path="res://net/link.gd" id="2"]
@@ -7,6 +7,9 @@
 [ext_resource type="Script" path="res://sim/sim_cameras.gd" id="5"]
 [ext_resource type="Script" path="res://xr/head_patch.gd" id="6"]
 [ext_resource type="Script" path="res://hud/hud.gd" id="7"]
+[ext_resource type="Script" path="res://hud/rings.gd" id="8"]
+[ext_resource type="Script" path="res://hud/arms_layout.gd" id="9"]
+[ext_resource type="Script" path="res://xr/desktop_driver.gd" id="10"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1")
@@ -47,6 +50,22 @@ camera = NodePath("../XROrigin3D/XRCamera3D")
 [node name="Hud" type="Node3D" parent="." node_paths=PackedStringArray("camera", "link")]
 script = ExtResource("7")
 camera = NodePath("../XROrigin3D/XRCamera3D")
+link = NodePath("../Link")
+
+[node name="Arms" type="Node3D" parent="Hud" node_paths=PackedStringArray("link", "head_patch")]
+script = ExtResource("9")
+link = NodePath("../../Link")
+head_patch = NodePath("../../HeadPatch")
+
+[node name="Rings" type="Node3D" parent="." node_paths=PackedStringArray("link", "left", "right")]
+script = ExtResource("8")
+link = NodePath("../Link")
+left = NodePath("../XROrigin3D/Left")
+right = NodePath("../XROrigin3D/Right")
+
+[node name="Desktop" type="Node" parent="." node_paths=PackedStringArray("input", "link")]
+script = ExtResource("10")
+input = NodePath("../Input")
 link = NodePath("../Link")
 
 [node name="Status" type="Label3D" parent="."]

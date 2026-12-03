@@ -13,6 +13,7 @@ const NAMES := ["x", "y", "a", "b", "l_click", "r_click", "l_trig", "r_trig"]
 
 var focused := false
 var visible := false
+var desktop := {}  # set by DesktopDriver when OpenXR is not running
 var _prev_bits := 0
 
 
@@ -81,6 +82,12 @@ func control_fields() -> Dictionary:
 func _physics_process(_delta: float) -> void:
 	if link and camera and left and right:
 		var f := control_fields()
+		if not desktop.is_empty():
+			f.buttons |= desktop.get("buttons", 0)
+			for k in desktop:
+				if k not in ["buttons", "focused"]:
+					f[k] = desktop[k]
+			f.flags = flags(desktop.get("focused", false), true, true, true)
 		for name in edges(_prev_bits, f.buttons):
 			pressed.emit(name)
 		_prev_bits = f.buttons

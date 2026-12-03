@@ -27,6 +27,10 @@ DEFAULT_SETTINGS = {1: 1.0, 2: 90.0, 3: 0.40, 4: 0.60, 5: 2.0, 6: 0.30}
 READY_POS = {"L": np.array([0.32, 0.20, 0.12]), "R": np.array([0.32, -0.20, 0.12])}
 READY_DIR = np.array([1.0, 0.0, -0.9]) / np.linalg.norm([1.0, 0.0, -0.9])
 NOTE_SHOW_S = 0.5
+# Rings sit this much further forward and lower than the grippers do relative to the robot's camera (18 cm ahead),
+# so the operator's hands start at chest height instead of the chin. The arm mapping is relative, so this only
+# moves where the hands start.
+RING_OFFSET = np.array([0.15, 0.0, -0.15])
 
 
 @dataclass(frozen=True)
@@ -130,7 +134,7 @@ class TeleopCore:
     def _match(self, side: str, c: P.ControlPacket, grip) -> bool:
         p, q = self._ctrl_pose(c, side)
         cp = self.frame.pose_to_robot_aligned(p, q)
-        ring = grip.tcp - self.head_rest
+        ring = grip.tcp - self.head_rest + RING_OFFSET
         ang = np.degrees(np.arccos(np.clip(cp.R[:, 0] @ grip.approach, -1, 1)))
         return bool(np.linalg.norm(cp.p - ring) <= self.engage_cfg.tol_m and ang <= self.engage_cfg.tol_deg)
 
@@ -285,7 +289,7 @@ class TeleopCore:
         flags |= (P.S_LEFT_AVAIL if "L" in self.cfg.arms else 0) | (P.S_RIGHT_AVAIL if "R" in self.cfg.arms else 0)
         flags |= (P.S_X_BLOCKED if o.x_blocked else 0) | (0 if o.drive_allowed else P.S_DRIVE_BLOCKED)
         flags |= (P.S_CLAMPED_L if self.clamped["L"] else 0) | (P.S_CLAMPED_R if self.clamped["R"] else 0)
-        ring = {s: [*(grips[s].tcp - self.head_rest), *mat_to_quat(grips[s].R)] for s in SIDES}
+        ring = {s: [*(grips[s].tcp - self.head_rest + RING_OFFSET), *mat_to_quat(grips[s].R)] for s in SIDES}
         sonar = [0xFFFF if rs.sonar_m.get(n) is None else min(0xFFFE, int(round(rs.sonar_m[n] * 100)))
                  for n in ("FL", "FR", "BL", "BR")]
         lid_cm, lid_bearing = 0xFFFF, 0

@@ -63,6 +63,7 @@ func _on_frame(cam: int, tex: Texture2D, meta: Dictionary) -> void:
 		head_patch.set_frame(tex, meta)
 	else:
 		wrist_textures[cam] = tex
+		$Hud/Arms.set_wrist(cam, tex)
 
 
 func _process(_delta: float) -> void:

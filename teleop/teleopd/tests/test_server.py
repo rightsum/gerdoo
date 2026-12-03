@@ -229,3 +229,12 @@ def test_new_session_recenters_on_first_packet(rig, world):
     st = s.run(0.3)
     assert st.op_rest_pos == pytest.approx([0.3, 1.5, -0.2], abs=1e-6)
     assert st.op_rest_yaw == pytest.approx(np.radians(30), abs=1e-4)
+
+
+def test_rings_carry_comfort_offset(rig, world):
+    from teleopd.server import RING_OFFSET
+    s = Sim(rig, world)
+    st = s.run(0.2)
+    tcp = rig.arm("R").fk(s.robot.state().arm_q["R"]).tcp
+    assert st.ring_R[:3] == pytest.approx(list(tcp - rig.head_rest() + RING_OFFSET), abs=1e-5)
+    assert RING_OFFSET[0] > 0 and RING_OFFSET[2] < 0  # further forward and lower than the robot's own geometry

@@ -42,7 +42,11 @@ func fill(c: Control) -> Control:
 
 ## Place on a sphere of `dist` metres around the parent's origin (the operator's head), facing it.
 func place(yaw_deg: float, elev_deg: float, dist := 2.0) -> void:
+	transform = placement(yaw_deg, elev_deg, dist)
+
+
+static func placement(yaw_deg: float, elev_deg: float, dist := 2.0) -> Transform3D:
 	var y := deg_to_rad(yaw_deg)
 	var e := deg_to_rad(elev_deg)
-	position = Vector3(-sin(y) * cos(e), sin(e), -cos(y) * cos(e)) * dist
-	basis = Basis(Vector3.UP, y) * Basis(Vector3.RIGHT, e)
+	return Transform3D(Basis(Vector3.UP, y) * Basis(Vector3.RIGHT, e),
+		Vector3(-sin(y) * cos(e), sin(e), -cos(y) * cos(e)) * dist)
