@@ -84,6 +84,24 @@ Someone watches the robot the whole time. Arms stay off (`--arms-robot none`).
    where the neck pointed. `RT STATUS` on the console shows frames and the loop's longest pass.
 7. Stop: `RT STOP` on the console turns torque off and latches until `RT RESUME`.
 
+## Arms on the robot (phase 3)
+
+Right arm first; someone stands by the robot's touchscreen / console, ready to `RT STOP`.
+
+1. Ranges: with the control panel, run **Calibrate** on every joint of the arm, gripper included (log 028: move each
+   joint from end stop to end stop; the middle then reads 2048 and the limits are stored on the Teensy).
+2. Signs: for each joint, move it by hand toward the URDF's positive direction (the simulator's slider shows which
+   way that is) and note whether the reading (`ARM R STATE`) goes up (+) or down (−).
+3. `~/teleop/teleopd/.venv/bin/python -m teleopd cal-arm --side R --signs +,-,+,+,-,+,+,+ --console /dev/serial/by-id/...-if00`
+   prints every joint's span against the URDF. Fix any `MISMATCH` (wrong end stop, wrong sign) before going on.
+4. `teleopd watch --teensy /dev/serial/by-id/...-if04` with torque off: move the arm by hand and check the angles and
+   the gripper tip against the twin in the headset (or the simulator).
+5. `TELEOP_ARMS=right systemctl --user restart teleopd` (or `serve --robot --arms-robot right`). The joint speed is
+   capped at 45°/s (`--speed-cap`), strength 60 %, grip force 40 %. The first pill in the headset says **Robot**.
+6. X, rings, hold still, slow ramp: the arm follows. Left stick press holds everything; `RT STOP` on the console
+   makes everything limp.
+7. Then the left arm the same way, and `--arms-robot both`.
+
 ## Controls
 
 | Input | Left hand | Right hand |

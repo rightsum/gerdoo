@@ -124,8 +124,17 @@ Built on branch `feat/vr-teleop` (local commits only), plan
   and the Quest's system recentre treated as tracking loss, one JPEG decode in flight per camera (the old path
   leaked every frame), video resets after a teleopd restart and dims when stale.
 
+## 7. Phase 3 (code only)
+
+- `cal-arm` turns an arm's stored end-stop ranges (`ARM <side> STATE`) and the person's per-joint signs into the
+  radians calibration, checking each joint's span against the URDF; `watch` streams measured angles and the gripper
+  tip with torque never requested; the wrist cameras stream at up to 15 fps each; the real robot's arm joints are
+  capped at 45°/s whatever the menu says; the headset's first pill says Simulator or Robot.
+- A wrong turn in my own bookkeeping: one task's test command piped pytest through `tail`, so a failing run was
+  recorded as complete. Caught on reading the output, corrected, and the remaining records use the plain command.
+
 ## Next
 
-Phase 3 (joint calibration session, real arms), 4 (wheels, sonar stop on the Teensy), 5 (recording, LeRobot v3),
+Phase 4 (wheels, sonar stop on the Teensy), 5 (recording, LeRobot v3),
 6 (menu proxies, pairing on the robot's screen, bystander stop): code and tests only until the robot is reassembled
 and powered on.
