@@ -1,8 +1,11 @@
-[gd_scene load_steps=4 format=3]
+[gd_scene load_steps=7 format=3]
 
 [ext_resource type="Script" path="res://main.gd" id="1"]
 [ext_resource type="Script" path="res://net/link.gd" id="2"]
 [ext_resource type="Script" path="res://xr/input_reader.gd" id="3"]
+[ext_resource type="Script" path="res://net/video_receiver.gd" id="4"]
+[ext_resource type="Script" path="res://sim/sim_cameras.gd" id="5"]
+[ext_resource type="Script" path="res://xr/head_patch.gd" id="6"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1")
@@ -23,12 +26,22 @@ pose = &"aim"
 [node name="Link" type="Node" parent="."]
 script = ExtResource("2")
 
-[node name="Input" type="Node" parent="."]
+[node name="Input" type="Node" parent="." node_paths=PackedStringArray("camera", "left", "right", "link")]
 script = ExtResource("3")
 camera = NodePath("../XROrigin3D/XRCamera3D")
 left = NodePath("../XROrigin3D/Left")
 right = NodePath("../XROrigin3D/Right")
 link = NodePath("../Link")
+
+[node name="Video" type="Node" parent="."]
+script = ExtResource("4")
+
+[node name="Sim" type="Node" parent="."]
+script = ExtResource("5")
+
+[node name="HeadPatch" type="Node3D" parent="." node_paths=PackedStringArray("camera")]
+script = ExtResource("6")
+camera = NodePath("../XROrigin3D/XRCamera3D")
 
 [node name="Status" type="Label3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, -2)

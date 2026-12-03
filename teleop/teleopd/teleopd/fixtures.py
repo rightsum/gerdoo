@@ -53,3 +53,5 @@ def write_fixtures(out: Path = FIXTURE_DIR) -> None:
         (out / f"{name}.bin").write_bytes(blob)
         (out / f"{name}.json").write_text(json.dumps(fields, indent=1, ensure_ascii=False) + "\n")
     (out / "key.hex").write_text(KEY.hex() + "\n")
+    from .test_video import TestPatternCamera
+    (out / "tiny_frame.jpg").write_bytes(TestPatternCamera(size=(64, 36)).frame(1, 0.0, 0.0))
