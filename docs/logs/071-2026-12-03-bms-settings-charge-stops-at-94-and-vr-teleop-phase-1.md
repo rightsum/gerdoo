@@ -4,7 +4,7 @@
 |---|---|
 | **Date** | 2026-12-03 |
 | **Type** | Bring-up + design decision + build |
-| **Status** | ✅ BMS settings set in the app and verified read-only over Bluetooth · ✅ "Stops at 94 %" explained (charger, not BMS) · ✅ Teaser v2 rendered · ✅ VR teleop design approved · ✅ Phase 1 built and tested in the simulator (Python 108 tests, GDScript 43) · ⏳ In-headset run waits for "Allow USB debugging" on the Quest · ⏳ Phases 2–6 |
+| **Status** | ✅ BMS settings set in the app and verified read-only over Bluetooth · ✅ "Stops at 94 %" explained (charger, not BMS) · ✅ Teaser v2 rendered · ✅ VR teleop design approved · ✅ Phase 1 built and tested in the simulator · ✅ Phases 2–4 written and tested (code only, nothing flashed) · ⏳ In-headset run waits for "Allow USB debugging" on the Quest · ⏳ Phases 5–6 |
 | **Severity** | Low |
 
 ---
@@ -152,8 +152,28 @@ Fixed, each with a test that failed first:
 - A wrong turn in my own bookkeeping: one task's test command piped pytest through `tail`, so a failing run was
   recorded as complete. Caught on reading the output, corrected, and the remaining records use the plain command.
 
+## 8. Phase 4 (code only): wheels, the ultrasonic stop on the Teensy, odometry, the real LiDAR
+
+- **Firmware** (`src/rt/drive.h`, host-tested; wired in `rt_link.ino`): diff-drive kinematics from the URDF (wheel
+  radius 33.15 mm, track 291.3 mm), a speed loop per wheel on the encoders (duty capped at 40 %), ramps (0.5 m/s²),
+  top speed 0.30 m/s and 1.0 rad/s. The 15 cm stop lives on the Teensy: a forward command with a fresh front reading
+  at or under 15 cm loses its forward part (turning in place still works), the same backwards. A sensor silent for
+  150 ms is never trusted as clear: that direction creeps at 5 cm/s. Only the pair facing the travel direction
+  fires while driving. The wheels only run with `TF_DRIVE`, not holding, and counts per turn stored (`DRIVE CAL`);
+  a watchdog hold stops them at once (no coasting ramp).
+- **teleopd:** `cal-drive`, `serve --robot --drive`, measured speed and an integrated base pose from the encoders
+  (a jump faster than 1 m/s in one STATE is a reset, not motion), the Python Teensy stand-in drives wheels too.
+- **LiDAR:** `scan_bridge.py` also sends every scan to teleopd over localhost UDP (the panel's HTTP feed is
+  unchanged); teleopd turns it into 360 bearings for the drive assist and the headset's strip, and drops a scan
+  older than 0.5 s.
+- Python 189 tests, host C++ 29, scan_bridge 4; firmware compiles. Not flashed.
+
+### For the user
+
+- Wheel and encoder directions were never confirmed by eye (log 046). The README's "Wheels" steps check both per
+  wheel on blocks before any drive; a wheel whose motor and encoder disagree must have its motor leads swapped.
+
 ## Next
 
-Phase 4 (wheels, sonar stop on the Teensy), 5 (recording, LeRobot v3),
-6 (menu proxies, pairing on the robot's screen, bystander stop): code and tests only until the robot is reassembled
-and powered on.
+Phase 5 (recording, LeRobot v3) and 6 (menu proxies, pairing on the robot's screen, bystander stop): code and tests
+only until the robot is reassembled and powered on.

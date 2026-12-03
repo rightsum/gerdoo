@@ -76,3 +76,16 @@ def test_cli_robot_waits_for_the_teensy(tmp_path):
                         "--ready-timeout", "0.3", "--key-file", str(tmp_path / "k")],
                        capture_output=True, text=True, timeout=20)
     assert r.returncode == 2 and "no STATE from the Teensy" in r.stderr
+
+
+def test_lidar_flags_build_a_listener():
+    """serve --robot listens for scan_bridge's UDP scans; --lidar-port -1 turns it off."""
+    import argparse
+
+    from teleopd.__main__ import build_lidar
+    li = build_lidar(argparse.Namespace(lidar_port=0, lidar_offset=90.0))
+    try:
+        assert li.offset_deg == 90.0 and li.port > 0
+    finally:
+        li.close()
+    assert build_lidar(argparse.Namespace(lidar_port=-1, lidar_offset=0.0)) is None

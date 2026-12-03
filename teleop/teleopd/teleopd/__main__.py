@@ -62,6 +62,14 @@ def _serve(a) -> int:
     return 0
 
 
+def build_lidar(a):
+    """The real LiDAR via robot-face/scan_bridge.py's UDP copy (port -1: none)."""
+    if a.lidar_port < 0:
+        return None
+    from .lidar import LidarListener
+    return LidarListener(port=a.lidar_port, offset_deg=a.lidar_offset)
+
+
 def _serve_robot(a) -> int:
     from .calibration import Calibration
     from .kinematics import Rig
@@ -94,7 +102,7 @@ def _serve_robot(a) -> int:
         if "R" in arms:
             wrists[2] = V4L2MjpegSource(ARM_RIGHT_DEVICE, size=(640, 400), fps=30)
     server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video, camera=camera,
-                          wrist_cams=wrists)
+                          wrist_cams=wrists, lidar=build_lidar(a))
 
     async def main():
         stop = asyncio.Event()
@@ -209,6 +217,8 @@ def main(argv=None) -> int:
     s.add_argument("--speed-cap", type=float, default=45.0, help="deg/s cap on arm joints (real robot)")
     s.add_argument("--drive", action="store_true", help="let the wheels run (needs cal-drive and DRIVE CAL)")
     s.add_argument("--ready-timeout", type=float, default=3.0, help="s to wait for the Teensy's first STATE")
+    s.add_argument("--lidar-port", type=int, default=47120, help="UDP port of scan_bridge's scans (-1: no LiDAR)")
+    s.add_argument("--lidar-offset", type=float, default=0.0, help="deg CCW from the robot's forward to the LiDAR's 0")
     s.add_argument("--bind", default="0.0.0.0")
     s.add_argument("--port", type=int, default=47100)
     s.add_argument("--arms", choices=("both", "right"), default="both")

@@ -7,9 +7,10 @@ head camera pinned in the room, the HUD and the menu, and sends head and control
 Design: [`docs/superpowers/specs/2026-12-03-vr-teleop-quest-native-design.md`](../docs/superpowers/specs/2026-12-03-vr-teleop-quest-native-design.md).
 Plans: `docs/superpowers/plans/2026-12-03-vr-teleop-*.md`.
 
-**State:** phase 1 (the app + a simulated Gerdoo) and phase 2 (the realtime Teensy link, the STS3215 neck in it, real
-head video) are written and tested; nothing has been flashed or deployed. `teleopd serve --sim` runs the robot in the
-web demo's room (`sim_room.json`); `teleopd serve --robot` drives the real one (arms off until phase 3).
+**State:** phases 1–4 are written and tested: the app and a simulated Gerdoo, the realtime Teensy link with the
+neck and head video, arm calibration and the real arms, the wheels with the ultrasonic stop on the Teensy and the
+real LiDAR. Nothing has been flashed or deployed. `teleopd serve --sim` runs the robot in the web demo's room
+(`sim_room.json`); `teleopd serve --robot` drives the real one.
 
 ## Setup on the Mac
 
@@ -105,6 +106,30 @@ Right arm first; someone stands by the robot's touchscreen / console, ready to `
 6. X, rings, hold still, slow ramp: the arm follows. Left stick press holds everything; `RT STOP` on the console
    makes everything limp.
 7. Then the left arm the same way, and `--arms-robot both`.
+
+## Wheels on the robot (phase 4)
+
+The wheels only turn in realtime mode with `serve --robot --drive`, a stored counts-per-turn on the Teensy and a
+drive calibration in teleopd; otherwise the bridges stay off. **First drive with the robot on blocks, wheels off the
+ground.**
+
+1. Counts per wheel turn: put a tape mark on each wheel. On the console `ENC ZERO`, turn one wheel forward by hand
+   exactly ten turns, `ENC`; counts per turn = |reading| / 10 (do both wheels, they should agree within a few counts).
+2. Directions, per wheel: turning it forward by hand must make its `ENC` reading go **up**, and `MOTOR L 15 500`
+   (then `MOTOR R 15 500`) must turn it **forward**. If only one of the two is reversed, swap that motor's two leads
+   at its IBT-2 output; if both are, set that wheel's `WHEEL_DIR` to −1 in `rt_link.ino`. Never drive with them
+   disagreeing: the speed loop would push the wheel to its duty cap.
+3. Store: `DRIVE CAL <counts>` on the console (EEPROM; `DRIVE CAL` alone shows it), and in teleopd
+   `teleopd cal-drive --counts <counts> --dir-l <WHEEL_DIR L> --dir-r <WHEEL_DIR R>`.
+4. On blocks: `serve --robot --drive`, right stick gently: both wheels forward, then back; left stick: they
+   turn opposite ways. The headset's drive card shows the measured speed. Hold a hand 10 cm in front of the front
+   ultrasonics while driving forward: the wheels stop (15 cm stop on the Teensy), reverse still works.
+5. The real LiDAR: `rplidar.service` runs `scan_bridge.py`, which also sends every scan to teleopd on udp/47120
+   (`--lidar-port`, `-1` for none). If the scan in the headset is rotated, set `--lidar-offset <deg>` (CCW from
+   forward to the LiDAR's zero).
+
+Limits: 0.30 m/s, 1.0 rad/s, 0.5 m/s², duty ≤ 40 %; a sonar pair silent for 150 ms caps that direction at 5 cm/s
+instead of trusting it; a watchdog hold stops the wheels at once.
 
 ## Controls
 
