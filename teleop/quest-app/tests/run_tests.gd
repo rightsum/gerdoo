@@ -12,7 +12,7 @@ func _init() -> void:
 		if not (f.begins_with("test_") and f.ends_with(".gd")):
 			continue
 		var script: GDScript = load("res://tests/" + f)
-		if script == null:
+		if script == null or not script.can_instantiate():
 			print("FAIL could not load ", f)
 			failed += 1
 			continue

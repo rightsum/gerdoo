@@ -1,0 +1,161 @@
+## UDP wire formats shared with teleopd (teleop/teleopd/teleopd/protocol.py). Little-endian.
+## Control, state, lidar and settings end with the first 16 bytes of HMAC-SHA256(key, preceding bytes).
+class_name GProto
+extends RefCounted
+
+const STATE_FIXED := 230
+const FRAG_HEADER := 32
+
+
+static func _mac(key: PackedByteArray, body: PackedByteArray) -> PackedByteArray:
+	return Crypto.new().hmac_digest(HashingContext.HASH_SHA256, key, body).slice(0, 16)
+
+
+static func _buf(data := PackedByteArray()) -> StreamPeerBuffer:
+	var s := StreamPeerBuffer.new()
+	s.big_endian = false
+	s.data_array = data
+	return s
+
+
+static func _signed(s: StreamPeerBuffer, key: PackedByteArray) -> PackedByteArray:
+	var b := s.data_array
+	b.append_array(_mac(key, b))
+	return b
+
+
+static func _body(b: PackedByteArray, key: PackedByteArray, magic: String, min_len: int) -> PackedByteArray:
+	if b.size() < min_len + 16 or b.slice(0, 4).get_string_from_ascii() != magic:
+		return PackedByteArray()
+	var body := b.slice(0, b.size() - 16)
+	if _mac(key, body) != b.slice(b.size() - 16):
+		return PackedByteArray()
+	return body
+
+
+static func _put_pose(s: StreamPeerBuffer, p: Vector3, q: Quaternion) -> void:
+	for v in [p.x, p.y, p.z, q.x, q.y, q.z, q.w]:
+		s.put_float(v)
+
+
+static func pack_control(f: Dictionary, key: PackedByteArray) -> PackedByteArray:
+	var s := _buf()
+	s.put_data("GDC1".to_ascii_buffer())
+	s.put_u32(f.session)
+	s.put_u32(f.seq)
+	s.put_u32(f.nonce)
+	s.put_u64(f.t_quest_us)
+	s.put_u16(f.flags)
+	s.put_u16(f.buttons)
+	_put_pose(s, f.head_pos, f.head_quat)
+	_put_pose(s, f.left_pos, f.left_quat)
+	_put_pose(s, f.right_pos, f.right_quat)
+	for v in [f.l_squeeze, f.r_squeeze, f.l_trigger, f.r_trigger, f.l_stick.x, f.l_stick.y, f.r_stick.x, f.r_stick.y]:
+		s.put_float(v)
+	return _signed(s, key)
+
+
+static func _floats(s: StreamPeerBuffer, n: int) -> Array:
+	var out := []
+	for i in n:
+		out.append(s.get_float())
+	return out
+
+
+static func unpack_state(b: PackedByteArray, key: PackedByteArray) -> Dictionary:
+	var body := _body(b, key, "GDS1", STATE_FIXED)
+	if body.is_empty():
+		return {}
+	var s := _buf(body)
+	s.seek(4)
+	var d := {}
+	d.seq = s.get_u32()
+	d.t_robot_us = s.get_u64()
+	d.nonce = s.get_u32()
+	d.echo_seq = s.get_u32()
+	d.echo_t_quest_us = s.get_u64()
+	d.mode = s.get_u8()
+	d.neck_follow = s.get_u8()
+	d.flags = s.get_u16()
+	d.settings_rev = s.get_u16()
+	d.match_bits = s.get_u8()
+	d.battery_pct = s.get_u8()
+	d.progress = s.get_float()
+	d.joints = PackedFloat32Array(_floats(s, 18))
+	d.ring_L = _floats(s, 7)
+	d.ring_R = _floats(s, 7)
+	var r := _floats(s, 3)
+	d.op_rest_pos = Vector3(r[0], r[1], r[2])
+	d.op_rest_yaw = s.get_float()
+	d.drive_v = s.get_float()
+	d.drive_w = s.get_float()
+	d.drive_cap = s.get_float()
+	d.sonar_cm = [s.get_u16(), s.get_u16(), s.get_u16(), s.get_u16()]
+	d.lidar_min_cm = s.get_u16()
+	d.lidar_min_bearing_deg = s.get_16()
+	d.assist_level = s.get_u8()
+	d.assist_side = s.get_u8()
+	d.battery_mode = s.get_u8()
+	var note_len := s.get_u8()
+	d.base_x = s.get_float()
+	d.base_y = s.get_float()
+	d.base_yaw = s.get_float()
+	d.note_id = s.get_u16()
+	if body.size() != STATE_FIXED + note_len:
+		return {}
+	d.note = body.slice(STATE_FIXED, STATE_FIXED + note_len).get_string_from_utf8()
+	return d
+
+
+static func unpack_lidar(b: PackedByteArray, key: PackedByteArray) -> Dictionary:
+	var body := _body(b, key, "GDL1", 18)
+	if body.is_empty():
+		return {}
+	var s := _buf(body)
+	s.seek(4)
+	var d := {"seq": s.get_u32(), "t_us": s.get_u64()}
+	var n := s.get_u16()
+	if body.size() != 18 + 2 * n:
+		return {}
+	var r := PackedInt32Array()
+	r.resize(n)
+	for i in n:
+		r[i] = s.get_u16()
+	d.ranges_mm = r
+	return d
+
+
+static func pack_settings(f: Dictionary, key: PackedByteArray) -> PackedByteArray:
+	var s := _buf()
+	s.put_data("GDP1".to_ascii_buffer())
+	s.put_u32(f.session)
+	s.put_u32(f.seq)
+	s.put_u32(f.nonce)
+	s.put_u16(f.rev)
+	var keys: Array = f.values.keys()
+	keys.sort()
+	s.put_u8(keys.size())
+	for k in keys:
+		s.put_u8(k)
+		s.put_float(f.values[k])
+	return _signed(s, key)
+
+
+static func parse_fragment(b: PackedByteArray) -> Dictionary:
+	if b.size() < FRAG_HEADER or b.slice(0, 4).get_string_from_ascii() != "GDV1":
+		return {}
+	var s := _buf(b)
+	s.seek(4)
+	var d := {"cam": s.get_u8()}
+	s.get_u8()
+	d.frag_idx = s.get_u16()
+	d.frag_count = s.get_u16()
+	var n := s.get_u16()
+	d.frame_id = s.get_u32()
+	d.t_capture_us = s.get_u64()
+	d.pan = s.get_float()
+	d.tilt = s.get_float()
+	if b.size() != FRAG_HEADER + n or d.frag_idx >= d.frag_count:
+		return {}
+	d.payload = b.slice(FRAG_HEADER)
+	return d
