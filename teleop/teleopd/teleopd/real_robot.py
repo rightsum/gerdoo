@@ -1,0 +1,171 @@
+"""RealRobot: the RobotBackend over the Teensy's realtime link (TARGETS out, STATE in, 100 Hz).
+
+After a link loss, torque is masked until the operator re-arms (X or A, Targets.rearm) or asks for that group to be
+off: a rebooted Teensy reports torque off, and turning it back on at a pose captured before the drop would jump.
+"""
+from __future__ import annotations
+
+import time
+from collections import deque
+
+import numpy as np
+
+from . import teensy_proto as TP
+from .backend import RobotState, Targets
+from .calibration import JOINT_FOR_ID, STEPS_PER_RAD, Calibration
+from .kinematics import FOLD_L, FOLD_R
+from .modes import Battery
+
+GROUP = ["R"] * 8 + ["L"] * 8 + ["N"] * 2
+LINK_TIMEOUT = 0.1
+GRIP_OPEN = 1.7
+
+
+class SerialTransport:
+    """pyserial, non-blocking; reopens the port after a USB drop."""
+
+    def __init__(self, port: str, baud: int = 115200):
+        self.port, self.baud, self.s = port, baud, None
+        self._next_try = 0.0
+
+    def _ensure(self) -> bool:
+        if self.s is not None:
+            return True
+        if time.monotonic() < self._next_try:
+            return False
+        try:
+            import serial
+            self.s = serial.Serial(self.port, self.baud, timeout=0, write_timeout=0)
+        except Exception:
+            self._next_try = time.monotonic() + 0.5
+            self.s = None
+        return self.s is not None
+
+    def write(self, data: bytes) -> None:
+        if self._ensure():
+            try:
+                self.s.write(data)
+            except Exception:
+                self.s = None
+
+    def read(self) -> bytes:
+        if not self._ensure():
+            return b""
+        try:
+            return self.s.read(self.s.in_waiting or 0)
+        except Exception:
+            self.s = None
+            return b""
+
+
+class RealRobot:
+    is_sim = False
+
+    def __init__(self, transport, calibration: Calibration, arms=(), neck: bool = True, clock=time.monotonic):
+        self.tx, self.cal, self.arms, self.neck, self.clock = transport, calibration, tuple(arms), neck, clock
+        self.deframer = TP.Deframer()
+        self.last: TP.StateFrame | None = None
+        self.t_last = -1e9
+        self.neck_hist: deque = deque(maxlen=400)
+        self.allowed = {"R": True, "L": True, "N": True}
+        self.goals: list[int | None] = [None] * 18
+        self.rad: dict[str, float] = {}
+        self.seq = 0
+        self._had_link = False
+
+    @property
+    def link_ok(self) -> bool:
+        return self.clock() - self.t_last < LINK_TIMEOUT
+
+    def _poll(self) -> None:
+        for p in self.deframer.feed(self.tx.read()):
+            try:
+                s = TP.StateFrame.parse(p)
+            except TP.FrameError:
+                continue
+            now = self.clock()
+            self.last, self.t_last = s, now
+            for i, sid in enumerate(TP.SERVO_IDS):
+                if s.present[i] != TP.NO_REPLY:
+                    r = self.cal.to_rad(JOINT_FOR_ID[sid], s.present[i])
+                    if r is not None:
+                        self.rad[JOINT_FOR_ID[sid]] = r
+            if self.neck and TP.NO_REPLY not in (s.present[16], s.present[17]):
+                pan = self.cal.to_rad("neck_pan", s.present[16])
+                tilt = self.cal.to_rad("neck_tilt", s.present[17])
+                if pan is not None and tilt is not None:
+                    self.neck_hist.append((now, pan, tilt))
+
+    def _calibrated(self, group: str) -> bool:
+        return all(self.cal.has(JOINT_FOR_ID[sid]) for i, sid in enumerate(TP.SERVO_IDS) if GROUP[i] == group)
+
+    def apply(self, t: Targets, dt: float) -> None:
+        self._poll()
+        link = self.link_ok
+        if self._had_link and not link:
+            self.allowed = {"R": False, "L": False, "N": False}
+        self._had_link = link
+        if t.rearm:
+            self.allowed = {"R": True, "L": True, "N": True}
+        request = {g: bool(g in self.arms and t.torque.get(g) and self._calibrated(g)) for g in ("R", "L")}
+        request["N"] = bool(self.neck and t.neck is not None and self._calibrated("N"))
+        for g, want in request.items():
+            if not want:
+                self.allowed[g] = True  # an explicit "off" re-arms that group
+        for i, sid in enumerate(TP.SERVO_IDS):
+            joint, g = JOINT_FOR_ID[sid], GROUP[i]
+            rad = None
+            if g in ("R", "L") and g in self.arms:
+                if joint.endswith("gripper"):
+                    rad = t.grip.get(g)
+                elif t.arm_q.get(g) is not None:
+                    rad = float(t.arm_q[g][int(joint[-1]) - 1])
+            elif g == "N" and self.neck and t.neck is not None:
+                rad = t.neck[0 if joint == "neck_pan" else 1]
+            d = self.cal.to_display(joint, rad) if rad is not None else None
+            if d is not None:
+                self.goals[i] = d
+            elif self.goals[i] is None:
+                self.goals[i] = self.last.present[i] if self.last and self.last.present[i] != TP.NO_REPLY else 2048
+        flags = 0
+        for g, f in (("R", TP.TF_TORQUE_R), ("L", TP.TF_TORQUE_L), ("N", TP.TF_NECK)):
+            if request[g] and self.allowed[g]:
+                flags |= f
+
+        def steps(rad_s: float) -> int:
+            return int(max(1, min(4000, rad_s * STEPS_PER_RAD)))
+
+        self.seq = (self.seq + 1) & 0xFFFF
+        frame = TP.TargetsFrame(seq=self.seq, flags=flags, goals=[int(g) for g in self.goals],
+                                arm_speed=steps(t.max_joint_speed), grip_speed=steps(t.max_joint_speed),
+                                neck_speed=steps(t.neck_speed), arm_torque=int(t.strength * 1000),
+                                grip_torque=int(t.grip_force_cap * 1000), drive_v=int(t.drive[0] * 1000),
+                                drive_w=int(t.drive[1] * 1000))
+        self.tx.write(TP.wrap(frame.pack()))
+
+    def state(self) -> RobotState:
+        s = self.last
+        fold = {"L": FOLD_L, "R": FOLD_R}
+        arm_q = {g: np.array([self.rad.get(f"{g}_j{k}", fold[g][k - 1]) for k in range(1, 8)]) for g in ("L", "R")}
+        grip = {g: self.rad.get(f"{g}_gripper", GRIP_OPEN) for g in ("L", "R")}
+        flags = s.flags if s else 0
+        temps = [s.temp[i] for i in range(16)] if s else [0]
+        sonar = {n: (None if s is None or s.sonar_cm[k] == 0xFFFF else s.sonar_cm[k] / 100.0)
+                 for k, n in enumerate(("FL", "FR", "BL", "BR"))}
+        return RobotState(t=self.clock(), arm_q=arm_q, grip=grip,
+                          torque={"R": bool(flags & TP.SF_TORQUE_R), "L": bool(flags & TP.SF_TORQUE_L)},
+                          neck=(self.rad.get("neck_pan", 0.0), self.rad.get("neck_tilt", 0.0)), drive=(0.0, 0.0),
+                          base_pose=(0.0, 0.0, 0.0), max_servo_temp_c=float(max(temps)), sonar_m=sonar, lidar_mm=None,
+                          battery_pct=None, battery=Battery.UNKNOWN)
+
+    def neck_at(self, t: float) -> tuple[float, float] | None:
+        h = self.neck_hist
+        if not h or t < h[0][0] or t > h[-1][0] + 0.05:
+            return None
+        if t >= h[-1][0]:
+            return h[-1][1], h[-1][2]
+        for (t0, p0, q0), (t1, p1, q1) in zip(h, list(h)[1:]):
+            if t0 <= t <= t1:
+                a = 0.0 if t1 == t0 else (t - t0) / (t1 - t0)
+                return p0 + a * (p1 - p0), q0 + a * (q1 - q0)
+        return None

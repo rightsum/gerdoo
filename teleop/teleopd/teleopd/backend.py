@@ -20,6 +20,7 @@ class Targets:
     grip_force_cap: float   # 0..1 torque limit of the gripper servo
     strength: float         # 0..1 torque limit of the arm servos
     neck_speed: float = 4.7  # rad/s
+    rearm: bool = False      # the operator just pressed X or A: torque may come back after a robot link loss
 
 
 @dataclass
