@@ -70,7 +70,7 @@ def _serve_robot(a) -> int:
 
     arms = {"none": (), "right": ("R",), "both": ("L", "R")}[a.arms_robot]
     rig = Rig.load()
-    robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=arms, neck=True)
+    robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=arms, neck=True, drive=a.drive)
     cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms or ("R",), video_delay_s=0.0,
                        max_joint_speed_cap_dps=a.speed_cap)
     camera = None
@@ -174,6 +174,19 @@ def _watch(a) -> int:
     return 0
 
 
+def _cal_drive(a) -> int:
+    from .calibration import CAL_PATH, Calibration, DriveCal
+    if a.counts < 10 or a.dir_l not in (1, -1) or a.dir_r not in (1, -1):
+        print("teleopd: need --counts >= 10 and directions of 1 or -1", file=sys.stderr)
+        return 2
+    path = Path(a.file) if a.file else CAL_PATH
+    cal = Calibration.load(path)
+    cal.drive = DriveCal(counts_per_rev=a.counts, dir_l=a.dir_l, dir_r=a.dir_r)
+    cal.save(path)
+    print(f"drive: {a.counts} counts per wheel turn, directions {a.dir_l:+d}/{a.dir_r:+d} -> {path}")
+    return 0
+
+
 def _fixtures(_a) -> int:
     from .fixtures import FIXTURE_DIR, write_fixtures
     write_fixtures()
@@ -190,6 +203,7 @@ def main(argv=None) -> int:
     s.add_argument("--teensy", default=None)
     s.add_argument("--arms-robot", choices=("none", "right", "both"), default="none")
     s.add_argument("--speed-cap", type=float, default=45.0, help="deg/s cap on arm joints (real robot)")
+    s.add_argument("--drive", action="store_true", help="let the wheels run (needs cal-drive and DRIVE CAL)")
     s.add_argument("--bind", default="0.0.0.0")
     s.add_argument("--port", type=int, default=47100)
     s.add_argument("--arms", choices=("both", "right"), default="both")
@@ -225,6 +239,12 @@ def main(argv=None) -> int:
     wa.add_argument("--teensy", required=True)
     wa.add_argument("--seconds", type=float, default=60.0)
     wa.set_defaults(fn=_watch)
+    cd = sub.add_parser("cal-drive")
+    cd.add_argument("--counts", type=int, required=True)
+    cd.add_argument("--dir-l", type=int, default=1)
+    cd.add_argument("--dir-r", type=int, default=1)
+    cd.add_argument("--file", default=None)
+    cd.set_defaults(fn=_cal_drive)
     f = sub.add_parser("fixtures")
     f.set_defaults(fn=_fixtures)
     a = p.parse_args(argv)

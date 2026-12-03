@@ -27,21 +27,36 @@ class JointCal:
     hi: int
 
 
+@dataclass
+class DriveCal:
+    counts_per_rev: int
+    radius_m: float = 0.03315   # the URDF's wheel
+    track_m: float = 0.2913
+    dir_l: int = 1              # raw encoder counts -> forward (check on blocks)
+    dir_r: int = 1
+
+
 class Calibration:
-    def __init__(self, joints: list[JointCal] | None = None):
+    def __init__(self, joints: list[JointCal] | None = None, drive: DriveCal | None = None):
         self.joints = {j.joint: j for j in (joints or [])}
+        self.drive = drive
 
     @classmethod
     def load(cls, path: Path = CAL_PATH) -> "Calibration":
         p = Path(path)
         if not p.exists():
             return cls()
-        return cls([JointCal(**j) for j in json.loads(p.read_text())["joints"]])
+        data = json.loads(p.read_text())
+        drive = DriveCal(**data["drive"]) if data.get("drive") else None
+        return cls([JointCal(**j) for j in data.get("joints", [])], drive)
 
     def save(self, path: Path = CAL_PATH) -> None:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"joints": [asdict(j) for j in self.joints.values()]}, indent=1) + "\n")
+        data = {"joints": [asdict(j) for j in self.joints.values()]}
+        if self.drive:
+            data["drive"] = asdict(self.drive)
+        p.write_text(json.dumps(data, indent=1) + "\n")
 
     def has(self, joint: str) -> bool:
         return joint in self.joints

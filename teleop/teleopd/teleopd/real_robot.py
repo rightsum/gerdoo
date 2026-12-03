@@ -61,8 +61,13 @@ class SerialTransport:
 class RealRobot:
     is_sim = False
 
-    def __init__(self, transport, calibration: Calibration, arms=(), neck: bool = True, clock=time.monotonic):
+    def __init__(self, transport, calibration: Calibration, arms=(), neck: bool = True, clock=time.monotonic,
+                 drive: bool = False):
         self.tx, self.cal, self.arms, self.neck, self.clock = transport, calibration, tuple(arms), neck, clock
+        self.drive = drive and calibration.drive is not None
+        self.v = self.w = 0.0
+        self.pose = [0.0, 0.0, 0.0]
+        self._prev_enc: tuple | None = None
         self.deframer = TP.Deframer()
         self.last: TP.StateFrame | None = None
         self.t_last = -1e9
@@ -84,6 +89,7 @@ class RealRobot:
             except TP.FrameError:
                 continue
             now = self.clock()
+            self._odometry(s, self.last)
             self.last, self.t_last = s, now
             for i, sid in enumerate(TP.SERVO_IDS):
                 if s.present[i] != TP.NO_REPLY:
@@ -95,6 +101,23 @@ class RealRobot:
                 tilt = self.cal.to_rad("neck_tilt", s.present[17])
                 if pan is not None and tilt is not None:
                     self.neck_hist.append((now, pan, tilt))
+
+    def _odometry(self, s: TP.StateFrame, prev: TP.StateFrame | None) -> None:
+        d = self.cal.drive
+        if d is None or prev is None:
+            return
+        dt = ((s.seq - prev.seq) & 0xFFFF) * 0.01
+        if dt <= 0:
+            return
+        k = 2 * np.pi * d.radius_m / d.counts_per_rev
+        dl = d.dir_l * (s.enc[0] - prev.enc[0]) * k
+        dr = d.dir_r * (s.enc[1] - prev.enc[1]) * k
+        if max(abs(dl), abs(dr)) > max(0.02, 1.0 * dt):  # faster than 1 m/s: an encoder reset or reboot, not motion
+            return
+        ds, dth = (dl + dr) / 2, (dr - dl) / d.track_m
+        self.v, self.w = ds / dt, dth / dt
+        x, y, th = self.pose
+        self.pose = [x + ds * np.cos(th + dth / 2), y + ds * np.sin(th + dth / 2), th + dth]
 
     def _calibrated(self, group: str) -> bool:
         return all(self.cal.has(JOINT_FOR_ID[sid]) for i, sid in enumerate(TP.SERVO_IDS) if GROUP[i] == group)
@@ -131,6 +154,8 @@ class RealRobot:
         for g, f in (("R", TP.TF_TORQUE_R), ("L", TP.TF_TORQUE_L), ("N", TP.TF_NECK)):
             if request[g] and self.allowed[g]:
                 flags |= f
+        if self.drive:
+            flags |= TP.TF_DRIVE
 
         def steps(rad_s: float) -> int:
             return int(max(1, min(4000, rad_s * STEPS_PER_RAD)))
@@ -154,8 +179,8 @@ class RealRobot:
                  for k, n in enumerate(("FL", "FR", "BL", "BR"))}
         return RobotState(t=self.clock(), arm_q=arm_q, grip=grip,
                           torque={"R": bool(flags & TP.SF_TORQUE_R), "L": bool(flags & TP.SF_TORQUE_L)},
-                          neck=(self.rad.get("neck_pan", 0.0), self.rad.get("neck_tilt", 0.0)), drive=(0.0, 0.0),
-                          base_pose=(0.0, 0.0, 0.0), max_servo_temp_c=float(max(temps)), sonar_m=sonar, lidar_mm=None,
+                          neck=(self.rad.get("neck_pan", 0.0), self.rad.get("neck_tilt", 0.0)), drive=(self.v, self.w),
+                          base_pose=tuple(self.pose), max_servo_temp_c=float(max(temps)), sonar_m=sonar, lidar_mm=None,
                           battery_pct=None, battery=Battery.UNKNOWN)
 
     def neck_at(self, t: float) -> tuple[float, float] | None:
