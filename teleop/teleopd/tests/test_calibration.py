@@ -45,3 +45,48 @@ def test_file_roundtrip(tmp_path):
     back = Calibration.load(p)
     assert back.to_display("neck_tilt", 0.2) == cal().to_display("neck_tilt", 0.2)
     assert Calibration.load(tmp_path / "missing.json").joints == {}
+
+
+from teleopd.calibration import arm_calibration  # noqa: E402
+from teleopd.console import ArmState  # noqa: E402
+from teleopd.kinematics import Rig  # noqa: E402
+
+
+def synthetic_state(rig, side="R", shrink=None):
+    mins, maxs = [], []
+    names = [f"{side}_j{k}" for k in range(1, 8)] + [f"{side}_gripper"]
+    for i, n in enumerate(names):
+        j = rig.by_name[n]
+        half = (j.upper - j.lower) / 2 * STEPS_PER_RAD
+        if shrink == i:
+            half *= 0.8
+        mins.append(round(2048 - half + 30))
+        maxs.append(round(2048 + half - 30))
+    return ArmState(side, False, [2048] * 8, mins, maxs, [1] * 8)
+
+
+def test_arm_calibration_centres_and_spans():
+    rig = Rig.load()
+    signs = [1, -1, 1, 1, -1, 1, 1, 1]
+    cals, report = arm_calibration(synthetic_state(rig), rig, signs)
+    assert [c.joint for c in cals] == [f"R_j{k}" for k in range(1, 8)] + ["R_gripper"]
+    assert [c.servo_id for c in cals] == list(range(1, 9))
+    j2 = rig.by_name["R_j2"]
+    assert cals[1].center == round(2048 + (j2.lower + j2.upper) / 2 * STEPS_PER_RAD)  # sign -1
+    assert all("OK" in line for line in report)
+
+
+def test_arm_calibration_flags_a_span_mismatch():
+    rig = Rig.load()
+    _, report = arm_calibration(synthetic_state(rig, shrink=2), rig, [1] * 8)
+    assert "MISMATCH" in report[2] and "OK" in report[0]
+
+
+def test_arm_calibration_refuses_uncalibrated_and_bad_signs():
+    rig = Rig.load()
+    s = synthetic_state(rig, "L")
+    s.min[4], s.max[4] = 0, 4095
+    with pytest.raises(ValueError):
+        arm_calibration(s, rig, [1] * 8)
+    with pytest.raises(ValueError):
+        arm_calibration(synthetic_state(rig), rig, [1] * 7)

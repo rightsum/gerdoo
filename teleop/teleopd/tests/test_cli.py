@@ -56,3 +56,15 @@ def test_cal_set_refuses_bad_range(tmp_path):
                         "--sign", "1", "--lo", "1000", "--hi", "3000", "--file", str(tmp_path / "c.json")],
                        capture_output=True, text=True)
     assert r.returncode != 0 and "center" in r.stderr
+
+
+def test_cal_arm_from_a_state_line(tmp_path):
+    from teleopd.calibration import Calibration
+    line = ("ARM L STATE torque=0 speed=400 strength=300 pos=2048,2048,2048,2048,2048,2048,2048,2048 "
+            "load=0,0,0,0,0,0,0,0 temp=30,30,30,30,30,30,30,30 seam=0,0,0,0,0,0,0,0 "
+            "min=1100,800,900,1000,500,1200,1000,1600 max=2996,3296,3196,3096,3596,2896,3096,2496 mt=1,1,1,1,1,1,1,1")
+    p = tmp_path / "cal.json"
+    r = subprocess.run([sys.executable, "-m", "teleopd", "cal-arm", "--side", "L", "--signs", "+,+,+,+,+,+,+,+",
+                        "--state-line", line, "--file", str(p)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "L_j1" in r.stdout and Calibration.load(p).has("L_gripper")

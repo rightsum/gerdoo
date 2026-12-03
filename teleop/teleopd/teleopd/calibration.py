@@ -58,3 +58,32 @@ class Calibration:
         if j is None:
             return None
         return j.sign * (display - j.center) / STEPS_PER_RAD
+
+
+MARGIN = 30  # the firmware keeps stored limits this many steps inside the recorded end stops (log 028)
+SPAN_TOLERANCE = 0.1  # rad
+
+
+def arm_calibration(state, rig, signs: list[int]) -> tuple[list[JointCal], list[str]]:
+    """One arm's calibration from its stored end-stop ranges (centred on 2048 by the panel's Calibrate) and the
+    URDF limits, assuming the URDF range spans the end stops: display 2048 <-> (lower + upper) / 2."""
+    if len(signs) != 8 or any(s not in (1, -1) for s in signs):
+        raise ValueError("need 8 signs, each +1 or -1 (joints 1-7, then the gripper)")
+    side = state.side
+    first = 1 if side == "R" else 11
+    names = [f"{side}_j{k}" for k in range(1, 8)] + [f"{side}_gripper"]
+    cals, report = [], []
+    for i, name in enumerate(names):
+        lo, hi = state.min[i], state.max[i]
+        if (lo, hi) == (0, 4095) or lo >= hi:
+            raise ValueError(f"{name} is not calibrated (run the panel's Calibrate first)")
+        j = rig.by_name[name]
+        mid = (j.lower + j.upper) / 2
+        center = round(2048 - signs[i] * mid * STEPS_PER_RAD)
+        cals.append(JointCal(first + i, name, center, signs[i], lo, hi))
+        measured = (hi - lo + 2 * MARGIN) / STEPS_PER_RAD
+        diff = measured - (j.upper - j.lower)
+        verdict = "OK" if abs(diff) <= SPAN_TOLERANCE else f"MISMATCH {diff:+.2f} rad"
+        report.append(f"{name}: span {measured:.2f} rad vs URDF {j.upper - j.lower:.2f} -> {verdict}; "
+                      f"center {center}, sign {signs[i]:+d}")
+    return cals, report

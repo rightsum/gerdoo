@@ -122,6 +122,30 @@ def _cal_set(a) -> int:
     return 0
 
 
+def _cal_arm(a) -> int:
+    from .calibration import CAL_PATH, Calibration, arm_calibration
+    from .console import Console, first_arm_state
+    from .kinematics import Rig
+    signs = [1 if x.strip() == "+" else -1 if x.strip() == "-" else 0 for x in a.signs.split(",")]
+    try:
+        if a.state_line:
+            lines = [a.state_line]
+        else:
+            lines = Console(a.console).command(f"ARM {a.side} STATE", f"ARM {a.side} STATE")
+        cals, report = arm_calibration(first_arm_state(lines, a.side), Rig.load(), signs)
+    except ValueError as e:
+        print(f"teleopd: {e}", file=sys.stderr)
+        return 2
+    print("\n".join(report))
+    path = Path(a.file) if a.file else CAL_PATH
+    cal = Calibration.load(path)
+    for c in cals:
+        cal.joints[c.joint] = c
+    cal.save(path)
+    print(f"written to {path}" + ("" if all("OK" in r for r in report) else "  (check the MISMATCH joints first)"))
+    return 0
+
+
 def _fixtures(_a) -> int:
     from .fixtures import FIXTURE_DIR, write_fixtures
     write_fixtures()
@@ -161,6 +185,13 @@ def main(argv=None) -> int:
     c.add_argument("--hi", type=int, required=True)
     c.add_argument("--file", default=None)
     c.set_defaults(fn=_cal_set)
+    ca = sub.add_parser("cal-arm")
+    ca.add_argument("--side", choices=("L", "R"), required=True)
+    ca.add_argument("--signs", required=True, help="8 of + or -, comma-separated: joints 1-7, then the gripper")
+    ca.add_argument("--state-line", default=None)
+    ca.add_argument("--console", default=None, help="/dev/serial/by-id/...-if00")
+    ca.add_argument("--file", default=None)
+    ca.set_defaults(fn=_cal_arm)
     f = sub.add_parser("fixtures")
     f.set_defaults(fn=_fixtures)
     a = p.parse_args(argv)
