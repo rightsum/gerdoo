@@ -86,3 +86,9 @@ static func values_from_state(joints: PackedFloat32Array, grip_open := 1.7, grip
 	v["neck_pan"] = joints[16]
 	v["neck_tilt"] = joints[17]
 	return v
+
+
+## Gripper tip (the TCP the IK drives) in ROS base_link coordinates.
+func tcp_position(side: String, values: Dictionary) -> Vector3:
+	var tcp: Dictionary = data.tcp[side]
+	return link_transform(tcp.link, values) * Vector3(tcp.xyz[0], tcp.xyz[1], tcp.xyz[2])

@@ -13,6 +13,7 @@ var fk: RigFK
 var world := World3D.new()
 var room: SimRoom
 var robot_root := Node3D.new()
+var twin := RobotTwin.new()
 var state := {}
 var active := false
 var _vps: Array[SubViewport] = []
@@ -41,6 +42,8 @@ func _ready() -> void:
 	room.build(SimRoom.load_room("res://assets/sim_room.json"))
 	_vps[0].add_child(room)
 	_vps[0].add_child(robot_root)
+	twin.build(fk)
+	robot_root.add_child(twin)
 
 
 func set_state(s: Dictionary) -> void:
@@ -62,6 +65,7 @@ func _process(delta: float) -> void:
 	var values := RigFK.values_from_state(state.joints)
 	var base := _base()
 	robot_root.transform = Transform3D(RigFK.ros_basis_to_godot(base.basis), RigFK.ros_to_godot(base.origin))
+	twin.set_joints(state.joints)
 	for i in 3:
 		_t[i] += delta
 	if _t[0] >= 1.0 / HEAD_HZ:

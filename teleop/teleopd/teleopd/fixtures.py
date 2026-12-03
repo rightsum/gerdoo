@@ -53,5 +53,15 @@ def write_fixtures(out: Path = FIXTURE_DIR) -> None:
         (out / f"{name}.bin").write_bytes(blob)
         (out / f"{name}.json").write_text(json.dumps(fields, indent=1, ensure_ascii=False) + "\n")
     (out / "key.hex").write_text(KEY.hex() + "\n")
+    import numpy as np
+    from .kinematics import Rig
+    rig, rng, fk = Rig.load(), np.random.default_rng(5), []
+    for i in range(10):
+        side = "L" if i % 2 == 0 else "R"
+        arm = rig.arm(side)
+        q = rng.uniform(arm.lower, arm.upper)
+        fk.append({"side": side, "q": [round(float(v), 6) for v in q],
+                   "tcp": [round(float(v), 6) for v in arm.fk(np.round(q, 6)).tcp]})
+    (out / "fk.json").write_text(json.dumps(fk, indent=1) + "\n")
     from .test_video import TestPatternCamera
     (out / "tiny_frame.jpg").write_bytes(TestPatternCamera(size=(64, 36)).frame(1, 0.0, 0.0))
