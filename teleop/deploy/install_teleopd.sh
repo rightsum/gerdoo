@@ -12,7 +12,8 @@ rsync -az --exclude build "$HERE/teensy_microros/" "$GERDOO_HOST:teensy_microros
 ssh "$GERDOO_HOST" 'set -e
   cd ~/teleop/teleopd
   [ -d .venv ] || python3 -m venv --system-site-packages .venv    # system OpenCV (python3-opencv) for the Brio
-  .venv/bin/pip install -q numpy pillow pyserial
+  .venv/bin/pip install -q numpy pillow pyserial pyarrow pandas     # pyarrow + pandas: LeRobot datasets
+  command -v ffmpeg >/dev/null || echo "Recording needs ffmpeg with libx264: sudo apt install ffmpeg"
   mkdir -p ~/.config/systemd/user
   cp ~/teleop/deploy/teleopd.service ~/.config/systemd/user/
   systemctl --user daemon-reload
