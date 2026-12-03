@@ -44,6 +44,7 @@ class ServerConfig:
     tick_s: float = 0.01
     move_speed: float = 0.8   # rad/s while unfolding / folding
     neck_speed: float = 4.7   # rad/s (STS3215: 60 deg in 0.222 s)
+    max_joint_speed_cap_dps: float | None = None  # the real robot's first sessions: 45 deg/s whatever the menu says
 
 
 class TeleopCore:
@@ -210,7 +211,9 @@ class TeleopCore:
 
         # arms
         arm_q, torque = {}, {}
-        speed = np.radians(self.settings[2])
+        cap = np.radians(cfg.max_joint_speed_cap_dps) if cfg.max_joint_speed_cap_dps else np.inf
+        speed = min(np.radians(self.settings[2]), cap)
+        move_speed = min(cfg.move_speed, cap)
         joint_speed = speed
         for s in SIDES:
             arm_q[s], torque[s] = None, False
@@ -221,9 +224,9 @@ class TeleopCore:
             if o.arm == ArmCmd.LIMP:
                 self.q_ik[s] = None
             elif o.arm == ArmCmd.GOTO_READY:
-                torque[s], arm_q[s], joint_speed = True, self.ready_q[s], cfg.move_speed
+                torque[s], arm_q[s], joint_speed = True, self.ready_q[s], move_speed
             elif o.arm == ArmCmd.GOTO_FOLD:
-                torque[s], arm_q[s], joint_speed = True, self.fold_q[s], cfg.move_speed
+                torque[s], arm_q[s], joint_speed = True, self.fold_q[s], move_speed
             elif o.arm == ArmCmd.HOLD:
                 if self.hold_q[s] is None or entering:
                     self.hold_q[s] = rs.arm_q[s].copy()

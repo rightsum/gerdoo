@@ -71,7 +71,8 @@ def _serve_robot(a) -> int:
     arms = {"none": (), "right": ("R",), "both": ("L", "R")}[a.arms_robot]
     rig = Rig.load()
     robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=arms, neck=True)
-    cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms or ("R",), video_delay_s=0.0)
+    cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms or ("R",), video_delay_s=0.0,
+                       max_joint_speed_cap_dps=a.speed_cap)
     camera = None
     if a.video == "real":
         from .camera import V4L2MjpegSource, find_brio, release_from_panel
@@ -188,6 +189,7 @@ def main(argv=None) -> int:
     s.add_argument("--robot", action="store_true")
     s.add_argument("--teensy", default=None)
     s.add_argument("--arms-robot", choices=("none", "right", "both"), default="none")
+    s.add_argument("--speed-cap", type=float, default=45.0, help="deg/s cap on arm joints (real robot)")
     s.add_argument("--bind", default="0.0.0.0")
     s.add_argument("--port", type=int, default=47100)
     s.add_argument("--arms", choices=("both", "right"), default="both")

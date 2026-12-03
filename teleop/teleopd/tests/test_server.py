@@ -346,3 +346,21 @@ def test_x_press_sends_rearm(rig, world):
         s.run(0.01)
         seen.append(b.last_targets.rearm)
     assert any(seen)
+
+
+def test_speed_cap_overrides_the_menu(rig, world):
+    """Phase 3 Review Focus 4: a menu speed of 270 deg/s still yields the 45 deg/s cap on the real robot."""
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(max_joint_speed_cap_dps=45.0), s.robot, rig, KEY)
+    b = LinkyBackend(s.robot)
+    s.core.backend = b
+    s.run(0.2)
+    p = P.SettingsPacket(session=s.hs.c.session, seq=1, nonce=s.hs.c.nonce, rev=2, values={2: 270.0})
+    s.core.on_packet(P.pack_settings(p, KEY), ADDR, s.t)
+    s.engage()
+    speeds = []
+    for _ in range(20):
+        s.run(0.01)
+        speeds.append(b.last_targets.max_joint_speed)
+    assert max(speeds) <= np.radians(45.0) + 1e-9
+    assert s.core.settings[2] == 270.0
