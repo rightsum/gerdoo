@@ -497,7 +497,8 @@ def test_save_and_discard_bits(rig, world, tmp_path):
     s.run(0.3)
     s.press(P.B_B)
     s.press(P.B_DISCARD)
-    assert s.hs.last.rec_state == 0 and len(w.saved) == 1 and not list((tmp_path / "ds/.raw").iterdir())
+    assert s.hs.last.rec_state == 0 and len(w.saved) == 1
+    assert wait_until(lambda: not list((tmp_path / "ds/.raw").iterdir()), s)   # deleted off the loop
 
 
 def test_episode_stops_when_the_headset_goes(rig, world, tmp_path):
@@ -606,3 +607,16 @@ def test_menu_pages_and_actions_go_through_the_panel(rig, world):
     s.core.on_packet(P.pack_action(stale, KEY), ADDR, s.t)
     assert len(panel.acts) == 1                       # another session's action is ignored
     assert orig
+
+
+def test_a_recorder_error_never_stops_the_loop(rig, world, tmp_path):
+    """Review I4: an exception inside recording becomes a note; the 100 Hz loop goes on."""
+    s, rec, w = rec_sim(rig, world, tmp_path)
+
+    def boom(*a, **kw):
+        raise OSError("disk on fire")
+    rec.start = boom
+    s.run(0.3)
+    s.press(P.B_B)
+    s.run(0.2)
+    assert s.hs.last is not None and s.hs.last.rec_state == 0

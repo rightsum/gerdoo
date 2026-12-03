@@ -193,3 +193,41 @@ def test_loads_with_lerobot(tmp_path):
     assert np.allclose(item["observation.state"].numpy(), ep1.state[5], atol=1e-6)
     assert tuple(item["observation.images.head"].shape) == (3, 48, 64)
     assert item["task"] == "open the drawer"
+
+
+def test_failed_metadata_step_does_not_duplicate(tmp_path, monkeypatch):
+    """Review I2: a failure while writing the metadata leaves memory and disk at the last committed episode."""
+    w = DatasetWriter(tmp_path / "ds", CAMS)
+    w.save_episode(episode(tmp_path, 10))
+    real = DatasetWriter._write_meta
+    calls = {"n": 0}
+
+    def flaky(self, *a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("No space left on device")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(DatasetWriter, "_write_meta", flaky)
+    ep = episode(tmp_path, 12)
+    with pytest.raises(OSError):
+        w.save_episode(ep)
+    assert w.total_episodes == 1
+    assert w.save_episode(ep) == 1
+    info = json.loads((tmp_path / "ds/meta/info.json").read_text())
+    assert info["total_episodes"] == 2 and info["total_frames"] == 22
+
+
+def test_bad_frames_are_replaced_and_marked(tmp_path):
+    """Review I3: a truncated or missing JPEG never makes an episode unsaveable."""
+    ep = episode(tmp_path, 12)
+    head = ep.frames["head"]
+    head[4].write_bytes(head[4].read_bytes()[:40])          # truncated
+    head[7] = head[7].with_name("missing.jpg")              # never written
+    w = DatasetWriter(tmp_path / "ds", CAMS)
+    assert w.save_episode(ep) == 0
+    d = pq.read_table(tmp_path / "ds/data/chunk-000/file-000.parquet").to_pydict()
+    rep = np.array(d["frame_repeat"])
+    assert rep[4][0] == 1.0 and rep[7][0] == 1.0 and rep[5][0] == 0.0
+    p = ffprobe(tmp_path / "ds/videos/observation.images.head/chunk-000/file-000.mp4")
+    assert int(p["streams"][0]["nb_read_frames"]) == 12

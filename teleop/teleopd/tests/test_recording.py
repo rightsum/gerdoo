@@ -146,7 +146,8 @@ def test_discard_removes_raw(tmp_path):
     raw = list((tmp_path / "ds/.raw").iterdir())
     assert len(raw) == 1
     rec.discard()
-    assert rec.state == RecState.IDLE and not raw[0].exists()
+    assert rec.state == RecState.IDLE
+    assert wait(lambda: not raw[0].exists())                         # deleted off the loop
 
 
 def test_save_goes_to_the_dataset_in_background(tmp_path):
@@ -174,7 +175,9 @@ def test_failed_save_returns_to_pending(tmp_path):
     record(rec, 0.0, 0.2)
     rec.stop(0.2, "B")
     rec.save()
-    assert wait(lambda: rec.state == RecState.PENDING)
+    assert wait(lambda: rec.saving == 0)
+    rec.poll(0.3)                                                     # offered again once idle
+    assert rec.state == RecState.PENDING
     assert any("No space" in n for n in rec.take_notes())
     assert len(list((tmp_path / "ds/.raw").iterdir())) == 1
 
@@ -186,6 +189,7 @@ def test_pending_episode_survives_a_restart(tmp_path):
     rec.start(0.0, "open the drawer")
     record(rec, 0.0, 0.3)
     rec.stop(0.3, "headset gone")
+    assert wait(lambda: (rec.ep_dir / "rows.npz").exists())          # written off the loop
     rec2 = make(tmp_path, w)                                          # teleopd restarted
     assert rec2.restore_pending() and rec2.state == RecState.PENDING and rec2.task == "open the drawer"
     rec2.save()
@@ -220,3 +224,73 @@ def test_real_writer_end_to_end(tmp_path):
     info = json.loads((tmp_path / "ds/meta/info.json").read_text())
     assert info["total_episodes"] == 1 and info["total_frames"] == 15
     assert info["features"]["observation.images.head"]["shape"] == [48, 64, 3]
+
+
+# ---- phase 5 review fixes ----
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_start_stop_discard_never_stall_the_loop(tmp_path):
+    """Review C1: the first B of a run, stop of a 300 s episode and discard all return in a few ms."""
+    first = Recorder(tmp_path / "ds", CAMS)
+    feed(first, 0.0)
+    first.start(0.0, "t")
+    record(first, 0.0, 0.2)
+    first.stop(0.2, "B")
+    first.save()
+    assert wait(lambda: first.saving == 0 and first.saved_total == 1)
+    rec = Recorder(tmp_path / "ds", CAMS)                  # a fresh teleopd run, the dataset exists
+    feed(rec, 0.0)
+    t0 = time.perf_counter()
+    assert rec.start(0.0, "t") is None
+    assert time.perf_counter() - t0 < 0.02
+    for k in range(9000):                                  # 300 s of rows (frames repeat: no file writes)
+        rec._row(vec(20, k), vec(20), vec(14), catch_up=True)
+    t0 = time.perf_counter()
+    rec.stop(300.0, "B")
+    assert time.perf_counter() - t0 < 0.02
+    t0 = time.perf_counter()
+    rec.discard()
+    assert time.perf_counter() - t0 < 0.02
+    assert wait(lambda: not list((tmp_path / "ds/.raw").iterdir()))
+
+
+def test_garbage_frame_at_start_is_a_refusal_not_a_crash(tmp_path):
+    rec = make(tmp_path)
+    for c in CAMS:
+        rec.offer_frame(c, 0.0, b"not a jpeg at all")
+    msg = rec.start(0.0, "t")
+    assert msg and rec.state == RecState.IDLE
+
+
+def test_damaged_pending_episode_is_skipped(tmp_path):
+    rec = make(tmp_path)
+    feed(rec, 0.0)
+    rec.start(0.0, "t")
+    record(rec, 0.0, 0.2)
+    rec.stop(0.2, "B")
+    assert wait(lambda: (rec.ep_dir / "rows.npz").exists())
+    (rec.ep_dir / "rows.npz").write_bytes(b"")             # power lost while it waited
+    rec2 = make(tmp_path)                                   # must not raise
+    rec2.poll(0.0)
+    assert rec2.state == RecState.IDLE
+    assert any("damaged" in n.lower() for n in rec2.take_notes())
+
+
+def test_a_failed_save_is_offered_again_after_the_next_episode(tmp_path):
+    w = FakeWriter(fail="No space left on device")
+    rec = make(tmp_path, w)
+    feed(rec, 0.0)
+    rec.start(0.0, "first")
+    t = record(rec, 0.0, 0.2)
+    rec.stop(t, "B")
+    rec.save()
+    feed(rec, t)
+    rec.start(t, "second")                                  # the operator goes straight on
+    assert wait(lambda: rec.saving == 0)
+    t = record(rec, t, 0.2)
+    w.fail = None
+    rec.stop(t, "B")
+    rec.save()
+    assert wait(lambda: len(w.saved) == 1)
+    rec.poll(t)
+    assert rec.state == RecState.PENDING and rec.task == "first"

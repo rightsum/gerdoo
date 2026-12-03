@@ -7,6 +7,7 @@ a failure before that leaves the dataset as it was.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -31,6 +32,10 @@ STAT_KEYS = ("min", "max", "mean", "std", "count", "q01", "q10", "q50", "q90", "
 DATA_PATH = "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
 VIDEO_PATH = "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
 X264 = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "2", "-bf", "0", "-crf", "23", "-preset", "veryfast"]
+
+
+class FrameCountError(RuntimeError):
+    """ffmpeg made fewer frames than rows: a frame it could not decode."""
 
 
 class DatasetMismatch(Exception):
@@ -88,6 +93,46 @@ def _vector_stats(x: np.ndarray) -> dict:
             **{k: q[i] for i, k in enumerate(("q01", "q10", "q50", "q90", "q99"))}}
 
 
+def _jpeg_ok(path) -> bool:
+    """Cheap check of a camera JPEG: present, starts with SOI, ends (allowing padding) with EOI."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(2)
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 64))
+            tail = f.read()
+    except OSError:
+        return False
+    return size > 4 and head == b"\xff\xd8" and b"\xff\xd9" in tail
+
+
+def _jpeg_decodes(path) -> bool:
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            im.load()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _clean_frames(paths: list, repeat_col: np.ndarray, check=_jpeg_ok) -> list:
+    """Each bad frame (missing, truncated, undecodable) becomes the previous good one and is marked a repeat."""
+    ok = {p: check(p) for p in dict.fromkeys(paths)}
+    good = [p for p in paths if ok[p]]
+    if not good:
+        raise ValueError("no readable frame")
+    out, last = [], good[0]
+    for i, p in enumerate(paths):
+        if ok[p]:
+            last = p
+        else:
+            repeat_col[i] = 1.0
+        out.append(last)
+    return out
+
+
 def _image_stats(paths: list) -> dict:
     """Per channel, 0..1, shape (3,1,1), from at most 100 frames shrunk to about 150 px."""
     from PIL import Image
@@ -95,7 +140,10 @@ def _image_stats(paths: list) -> dict:
     pick = [unique[i] for i in np.linspace(0, len(unique) - 1, min(100, len(unique))).round().astype(int)]
     px = []
     for p in pick:
-        im = Image.open(p).convert("RGB")
+        try:
+            im = Image.open(p).convert("RGB")
+        except Exception:  # noqa: BLE001  (frames were checked; a late surprise only drops it from the sample)
+            continue
         im.thumbnail((150, 150))
         px.append(np.asarray(im, dtype=np.float64).reshape(-1, 3) / 255.0)
     s = _vector_stats(np.concatenate(px))
@@ -146,6 +194,15 @@ class DatasetWriter:
                 raise DatasetMismatch(f"{self.root} was recorded with other features (cameras); use another dataset")
             self._load(info)
 
+    @staticmethod
+    def cameras_of(root: Path) -> dict | None:
+        """The camera sizes an existing dataset was made with (None when there is no dataset yet)."""
+        info = Path(root) / "meta/info.json"
+        if not info.exists():
+            return None
+        feats = json.loads(info.read_text())["features"]
+        return {c: (feats[k]["shape"][1], feats[k]["shape"][0]) for c, k in CAMERA_KEYS.items() if k in feats}
+
     @property
     def total_episodes(self) -> int:
         return len(self.episodes)
@@ -173,6 +230,14 @@ class DatasetWriter:
         idx, start = self.total_episodes, self.total_frames
         data_rel, video_rel = episode_paths(idx)
         task_index = self.tasks.index(ep.task) if ep.task in self.tasks else len(self.tasks)
+        repeat = np.array(ep.frame_repeat, dtype=np.float32, copy=True)
+        frames = {}
+        for cam in self.cameras:
+            try:
+                frames[cam] = _clean_frames(ep.frames[cam], repeat[:, CAMERAS.index(cam)])
+            except ValueError as e:
+                raise ValueError(f"{cam}: {e}") from None
+        ep = dataclasses.replace(ep, frames=frames, frame_repeat=repeat)
         tmp: list[tuple[Path, Path]] = []
         try:
             for cam in self.cameras:
@@ -180,7 +245,11 @@ class DatasetWriter:
                 t = final.with_name(final.stem + ".tmp.mp4")
                 t.parent.mkdir(parents=True, exist_ok=True)
                 tmp.append((t, final))
-                self._encode(ep.frames[cam], self.cameras[cam], t, T)
+                try:
+                    self._encode(ep.frames[cam], self.cameras[cam], t, T)
+                except FrameCountError:   # a frame ffmpeg could not decode: check each one properly, once
+                    ep.frames[cam] = _clean_frames(ep.frames[cam], repeat[:, CAMERAS.index(cam)], _jpeg_decodes)
+                    self._encode(ep.frames[cam], self.cameras[cam], t, T)
             final = self.root / data_rel
             t = final.with_name(final.stem + ".tmp.parquet")
             t.parent.mkdir(parents=True, exist_ok=True)
@@ -193,10 +262,10 @@ class DatasetWriter:
             raise
         for t, final in tmp:
             _replace(t, final)
-        if task_index == len(self.tasks):
-            self.tasks.append(ep.task)
-        self.episodes.append(self._episode_row(idx, ep.task, T, start, stats))
-        self._write_meta()
+        tasks = self.tasks + ([ep.task] if task_index == len(self.tasks) else [])
+        episodes = self.episodes + [self._episode_row(idx, ep.task, T, start, stats)]
+        self._write_meta(episodes, tasks)     # info.json last; memory follows only once it is on disk
+        self.tasks, self.episodes = tasks, episodes
         return idx
 
     def _encode(self, paths: list, size: tuple, out: Path, T: int) -> None:
@@ -211,12 +280,16 @@ class DatasetWriter:
             p.stdin.close()
         except BrokenPipeError:
             pass
+        except BaseException:
+            p.kill()
+            p.wait()
+            raise
         err = p.stderr.read().decode(errors="replace")
         if p.wait() != 0:
             raise RuntimeError(f"ffmpeg failed for {out.name}: {err.strip()[-300:]}")
         n = self._count_frames(out)
         if n is not None and n != T:
-            raise RuntimeError(f"{out.name}: {n} video frames for {T} rows")
+            raise FrameCountError(f"{out.name}: {n} video frames for {T} rows")
 
     def _count_frames(self, path: Path) -> int | None:
         probe = shutil.which("ffprobe") or (str(Path(self.ffmpeg).with_name("ffprobe"))
@@ -274,7 +347,7 @@ class DatasetWriter:
     def _stats_of(self, row: dict, feat: str) -> dict:
         return {k: np.asarray(row[f"stats/{feat}/{k}"], dtype=np.float64) for k in STAT_KEYS}
 
-    def _write_meta(self) -> None:
+    def _write_meta(self, episodes: list, tasks: list) -> None:
         import pandas as pd
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -282,22 +355,22 @@ class DatasetWriter:
         ep_final = meta / "episodes/chunk-000/file-000.parquet"
         ep_final.parent.mkdir(parents=True, exist_ok=True)
         t = ep_final.with_name("file-000.tmp.parquet")
-        pq.write_table(pa.Table.from_pylist(self.episodes), t, compression="snappy")
+        pq.write_table(pa.Table.from_pylist(episodes), t, compression="snappy")
         _replace(t, ep_final)
         t = meta / "tasks.tmp.parquet"
-        pd.DataFrame({"task_index": range(len(self.tasks))},
-                     index=pd.Index(self.tasks, name="task")).to_parquet(t)
+        pd.DataFrame({"task_index": range(len(tasks))},
+                     index=pd.Index(tasks, name="task")).to_parquet(t)
         _replace(t, meta / "tasks.parquet")
         feats = [k for k, v in self.features.items()]
-        stats = {f: _tolist(_aggregate([self._stats_of(r, f) for r in self.episodes])) for f in feats}
+        stats = {f: _tolist(_aggregate([self._stats_of(r, f) for r in episodes])) for f in feats}
         t = meta / "stats.tmp.json"
         t.write_text(json.dumps(stats, indent=4))
         _replace(t, meta / "stats.json")
         info = {"codebase_version": "v3.0", "fps": self.fps, "features": self.features,
-                "total_episodes": self.total_episodes, "total_frames": self.total_frames,
-                "total_tasks": len(self.tasks), "chunks_size": CHUNK, "data_files_size_in_mb": 100,
+                "total_episodes": len(episodes), "total_frames": sum(e["length"] for e in episodes),
+                "total_tasks": len(tasks), "chunks_size": CHUNK, "data_files_size_in_mb": 100,
                 "video_files_size_in_mb": 200, "data_path": DATA_PATH, "video_path": VIDEO_PATH,
-                "robot_type": self.robot_type, "splits": {"train": f"0:{self.total_episodes}"}}
+                "robot_type": self.robot_type, "splits": {"train": f"0:{len(episodes)}"}}
         t = meta / "info.tmp.json"
         t.write_text(json.dumps(info, indent=4, ensure_ascii=False))
         _replace(t, self.info_path)

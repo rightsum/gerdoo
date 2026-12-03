@@ -324,7 +324,11 @@ class TeleopCore:
                                    neck_speed=cfg.neck_speed, rearm_arms=bool(edges & P.B_X),
                                    rearm_neck=bool(edges & P.B_A)), dt)
         if self.recorder is not None:
-            self._record(now, edges, link_ok, rs, grips, arm_q, assist)
+            try:
+                self.recorder.poll(now)
+                self._record(now, edges, link_ok, rs, grips, arm_q, assist)
+            except Exception as e:  # noqa: BLE001  (recording must never stop the control loop)
+                self._rec_note(f"Recording error: {e}")
 
         out: list[tuple[bytes, tuple]] = []
         if self.pairing_out:
