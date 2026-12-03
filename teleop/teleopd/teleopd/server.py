@@ -6,6 +6,7 @@ TeleopServer wraps it in an asyncio UDP loop at 100 Hz.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections import deque
 from dataclasses import dataclass
 
@@ -49,8 +50,9 @@ class ServerConfig:
 
 class TeleopCore:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
-                 camera=None, wrist_cams: dict | None = None):
+                 camera=None, wrist_cams: dict | None = None, lidar=None):
         self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
+        self.lidar = lidar   # LidarListener (real robot); used only when the backend reports no LiDAR of its own
         self.head_cam = camera if video == "real" else None
         self.wrist_cams = (wrist_cams or {}) if video == "real" else {}
         self.wrist_next = {c: 0.0 for c in self.wrist_cams}
@@ -174,6 +176,8 @@ class TeleopCore:
         cfg, dt = self.cfg, self.cfg.tick_s
         self.tick_n += 1
         rs = self.backend.state()
+        if rs.lidar_mm is None and self.lidar is not None:
+            rs = dataclasses.replace(rs, lidar_mm=self.lidar.poll(now))
         c = self.ctrl
         robot_ok = getattr(self.backend, "link_ok", True)
         link_ok = (c is not None and now - self.t_ctrl <= self.timing.link_timeout and not self.session_changed
@@ -361,9 +365,10 @@ class _Proto(asyncio.DatagramProtocol):
 
 class TeleopServer:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
-                 camera=None, wrist_cams: dict | None = None):
+                 camera=None, wrist_cams: dict | None = None, lidar=None):
         self.cfg = cfg
-        self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera, wrist_cams=wrist_cams)
+        self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera, wrist_cams=wrist_cams,
+                               lidar=lidar)
         self.port: int | None = None
 
     async def run(self, stop: asyncio.Event) -> None:
