@@ -48,9 +48,12 @@ class ServerConfig:
 
 class TeleopCore:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
-                 camera=None):
+                 camera=None, wrist_cams: dict | None = None):
         self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
         self.head_cam = camera if video == "real" else None
+        self.wrist_cams = (wrist_cams or {}) if video == "real" else {}
+        self.wrist_next = {c: 0.0 for c in self.wrist_cams}
+        self.wrist_ids = {c: 0 for c in self.wrist_cams}
         self.engage_cfg, self.timing, self.grip_cfg = EngageConfig(), Timing(), GripConfig()
         self.nonces = P.NonceBook()
         self.gate = P.SessionGate(self.nonces)
@@ -288,6 +291,15 @@ class TeleopCore:
                 self.frame_id += 1
                 for frag in P.fragment_jpeg(0, self.frame_id, int(round(frame[0] * 1e6)), neck[0], neck[1], frame[1]):
                     out.append((frag, (self.client_ip, cfg.app_video_port)))
+        for cam, src in self.wrist_cams.items():  # untagged, at most 15 fps each (3-7 Mbps)
+            if now < self.wrist_next[cam]:
+                continue
+            frame = src.read(now)
+            if frame:
+                self.wrist_next[cam] = now + 1 / 15 - 1e-6
+                self.wrist_ids[cam] += 1
+                for frag in P.fragment_jpeg(cam, self.wrist_ids[cam], int(round(frame[0] * 1e6)), 0.0, 0.0, frame[1]):
+                    out.append((frag, (self.client_ip, cfg.app_video_port)))
         if self.camera is not None:
             if now >= self.next_video_t:
                 self.next_video_t = now + 0.04
@@ -341,9 +353,9 @@ class _Proto(asyncio.DatagramProtocol):
 
 class TeleopServer:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
-                 camera=None):
+                 camera=None, wrist_cams: dict | None = None):
         self.cfg = cfg
-        self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera)
+        self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera, wrist_cams=wrist_cams)
         self.port: int | None = None
 
     async def run(self, stop: asyncio.Event) -> None:

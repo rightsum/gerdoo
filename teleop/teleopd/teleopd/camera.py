@@ -51,6 +51,13 @@ def find_brio(by_id_dir: str = "/dev/v4l/by-id") -> str | None:
     return hits[0] if hits else None
 
 
+# The OV9281s share a serial number, so only the USB port path tells them apart (robot-face/camera.py, log 027).
+ARM_LEFT_DEVICE = os.environ.get("ROBOT_ARM_CAMERA_LEFT",
+                                 "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.1:1.0-video-index0")
+ARM_RIGHT_DEVICE = os.environ.get("ROBOT_ARM_CAMERA_RIGHT",
+                                  "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.4:1.0-video-index0")
+
+
 def release_from_panel(base: str = "http://127.0.0.1:8080") -> None:
     """The control panel's camera owns the device while its page is open: ask it to let go (best effort)."""
     try:

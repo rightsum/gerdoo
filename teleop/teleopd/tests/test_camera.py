@@ -79,3 +79,39 @@ def test_find_brio(tmp_path):
     (tmp_path / "usb-046d_Brio_500_X-video-index1").touch()
     assert find_brio(str(tmp_path)).endswith("video-index0")
     assert find_brio(str(tmp_path / "none")) is None
+
+
+class Unplugged:
+    def read(self, now=None):
+        return None
+
+
+def run_core_wrists(wrists, head_frames, seconds=1.0):
+    rig = Rig.load()
+    robot = SimRobot(SimWorld.load(), rig)
+    core = TeleopCore(ServerConfig(), NeckBackend(robot), rig, KEY, video="real", camera=FakeCameraSource(head_frames),
+                      wrist_cams=wrists)
+    hs, t, out = FakeHeadset(KEY), 0.0, []
+    for _ in range(int(seconds / 0.01)):
+        t += 0.01
+        core.on_packet(hs.control_bytes(int(t * 1e6)), ADDR, t)
+        for data, addr in core.tick(t):
+            if data[:4] == b"GDS1":
+                hs.on_state(data)
+            elif data[:4] == b"GDV1":
+                out.append(P.parse_fragment(data))
+    return out
+
+
+def test_wrist_frames_capped_at_15fps():
+    frames = [(0.01 * k, b"\xff\xd8" + bytes([k % 256]) * 50 + b"\xff\xd9") for k in range(1, 100)]
+    out = run_core_wrists({1: FakeCameraSource(list(frames)), 2: FakeCameraSource(list(frames))}, [])
+    for cam in (1, 2):
+        ids = {f.frame_id for f in out if f.cam == cam}
+        assert 10 <= len(ids) <= 16, (cam, len(ids))
+        assert all(f.pan == 0.0 and f.tilt == 0.0 for f in out if f.cam == cam)
+
+
+def test_unplugged_wrist_does_not_stop_head_video():
+    out = run_core_wrists({1: Unplugged(), 2: Unplugged()}, [(0.05, b"\xff\xd8head\xff\xd9")], seconds=0.3)
+    assert [f.cam for f in out] == [0]

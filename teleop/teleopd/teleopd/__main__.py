@@ -81,7 +81,15 @@ def _serve_robot(a) -> int:
             return 2
         release_from_panel()
         camera = V4L2MjpegSource(dev)
-    server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video, camera=camera)
+    wrists = {}
+    if a.video == "real" and arms:
+        from .camera import ARM_LEFT_DEVICE, ARM_RIGHT_DEVICE, V4L2MjpegSource
+        if "L" in arms:
+            wrists[1] = V4L2MjpegSource(ARM_LEFT_DEVICE, size=(640, 400), fps=30)
+        if "R" in arms:
+            wrists[2] = V4L2MjpegSource(ARM_RIGHT_DEVICE, size=(640, 400), fps=30)
+    server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video, camera=camera,
+                          wrist_cams=wrists)
 
     async def main():
         stop = asyncio.Event()
