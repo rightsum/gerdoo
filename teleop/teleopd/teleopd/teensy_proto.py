@@ -97,3 +97,68 @@ class Deframer:
                 out.append(unwrap(frame))
             except FrameError:
                 self.errors += 1
+
+
+# ---------- payloads (little-endian), same layout as teensy_microros/rt/frames.h ----------
+import struct  # noqa: E402
+from dataclasses import dataclass, field  # noqa: E402
+
+SERVO_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 21, 22]
+NO_REPLY = 0x7FFF
+TF_TORQUE_R, TF_TORQUE_L, TF_NECK, TF_DRIVE = 1, 2, 4, 8
+SF_ACTIVE, SF_HOLDING, SF_BUS_ERROR, SF_STOP_FRONT, SF_STOP_BACK, SF_TORQUE_R, SF_TORQUE_L, SF_NECK_TORQUE = (
+    1, 2, 4, 8, 16, 32, 64, 128)
+
+_TARGETS = struct.Struct("<BHB18hHHHHHhh")
+_STATE = struct.Struct("<BHHB18h2i4H18b18BB")
+assert _TARGETS.size == 54 and _STATE.size == 95
+
+
+@dataclass
+class TargetsFrame:
+    seq: int = 0
+    flags: int = 0
+    goals: list = field(default_factory=lambda: [0] * 18)   # display steps, SERVO_IDS order
+    arm_speed: int = 0       # steps/s
+    grip_speed: int = 0
+    neck_speed: int = 0
+    arm_torque: int = 0      # 0..1000
+    grip_torque: int = 0
+    drive_v: int = 0         # mm/s
+    drive_w: int = 0         # mrad/s
+
+    def pack(self) -> bytes:
+        return _TARGETS.pack(0x01, self.seq & 0xFFFF, self.flags, *self.goals, self.arm_speed, self.grip_speed,
+                             self.neck_speed, self.arm_torque, self.grip_torque, self.drive_v, self.drive_w)
+
+    @classmethod
+    def parse(cls, b: bytes) -> "TargetsFrame":
+        if len(b) != _TARGETS.size or b[0] != 0x01:
+            raise FrameError("not a TARGETS payload")
+        v = _TARGETS.unpack(b)
+        return cls(v[1], v[2], list(v[3:21]), *v[21:])
+
+
+@dataclass
+class StateFrame:
+    seq: int = 0
+    echo: int = 0
+    flags: int = 0
+    present: list = field(default_factory=lambda: [NO_REPLY] * 18)  # display steps, NO_REPLY = no answer
+    enc: list = field(default_factory=lambda: [0, 0])
+    sonar_cm: list = field(default_factory=lambda: [0xFFFF] * 4)     # FL, FR, BL, BR
+    load: list = field(default_factory=lambda: [0] * 18)             # %
+    temp: list = field(default_factory=lambda: [0] * 18)             # degrees C
+    volt_dv: int = 0
+
+    def pack(self) -> bytes:
+        return _STATE.pack(0x81, self.seq & 0xFFFF, self.echo & 0xFFFF, self.flags, *self.present, *self.enc,
+                           *self.sonar_cm, *self.load, *self.temp, self.volt_dv)
+
+    @classmethod
+    def parse(cls, b: bytes) -> "StateFrame":
+        if len(b) != _STATE.size or b[0] != 0x81:
+            raise FrameError("not a STATE payload")
+        v = _STATE.unpack(b)
+        return cls(v[1], v[2], v[3], list(v[4:22]), list(v[22:24]), list(v[24:28]), list(v[28:46]), list(v[46:64]),
+                   v[64])

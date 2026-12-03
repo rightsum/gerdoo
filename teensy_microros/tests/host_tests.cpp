@@ -8,6 +8,7 @@
 #include "rt/crc16.h"
 #include "rt/safety.h"
 #include "rt/sts.h"
+#include "rt/frames.h"
 
 static std::vector<uint8_t> file_bytes(const char *path) {
   std::ifstream f(path, std::ios::binary);
@@ -157,6 +158,37 @@ TEST(parse_status_block) {
   bad[13] ^= 1;
   ServoStatus st2{};
   CHECK(!parse_present_block(bad, sizeof(bad), 1, &st2));
+}
+
+TEST(python_targets_fixture) {
+  auto b = file_bytes("../teleop/fixtures/teensy_targets.bin");
+  CHECK_EQ(b.size(), RT_TARGETS_SIZE);
+  Targets t{};
+  CHECK(parse_targets(b.data(), b.size(), &t));
+  CHECK_EQ(t.seq, 513);
+  CHECK_EQ(t.flags, TF_TORQUE_R | TF_NECK);
+  for (int i = 0; i < RT_SERVOS; i++) CHECK_EQ(t.goals[i], 2048 + 10 * i - 90);
+  CHECK_EQ(t.arm_speed, 1500); CHECK_EQ(t.grip_speed, 800); CHECK_EQ(t.neck_speed, 2000);
+  CHECK_EQ(t.arm_torque, 600); CHECK_EQ(t.grip_torque, 400);
+  CHECK_EQ(t.drive_v, -150); CHECK_EQ(t.drive_w, 300);
+  b[0] = 0x81;
+  CHECK(!parse_targets(b.data(), b.size(), &t));
+  CHECK(!parse_targets(b.data(), 20, &t));
+}
+
+TEST(state_pack_for_python) {
+  State s{};
+  s.seq = 7; s.echo = 513; s.flags = SF_ACTIVE | SF_TORQUE_R | SF_NECK_TORQUE;
+  for (int i = 0; i < RT_SERVOS; i++) { s.present[i] = (int16_t)(2000 + i); s.load[i] = (int8_t)(i - 9); s.temp[i] = (uint8_t)(30 + i); }
+  s.present[3] = RT_NO_REPLY;
+  s.enc[0] = 123456; s.enc[1] = -654321;
+  s.sonar_cm[0] = 18; s.sonar_cm[1] = 120; s.sonar_cm[2] = 0xFFFF; s.sonar_cm[3] = 85;
+  s.volt_dv = 121;
+  uint8_t out[RT_STATE_SIZE];
+  CHECK_EQ(pack_state(s, out), RT_STATE_SIZE);
+  CHECK_EQ(out[0], 0x81);
+  FILE *f = fopen("build/teensy_state_cpp.bin", "wb");
+  if (f) { fwrite(out, 1, RT_STATE_SIZE, f); fclose(f); }
 }
 
 int main() { return run_all_tests(); }

@@ -49,3 +49,48 @@ def test_deframer_splits_and_joins():
     assert d.feed(a + b[:4]) == [b"first"]
     assert d.feed(b[4:]) == [b"second"]
     assert d.feed(b"\x05\x01\x02\x00") == [] and d.errors == 1  # garbage frame counted, not delivered
+
+
+SAMPLE_GOALS = [2048 + 10 * i - 90 for i in range(18)]
+
+
+def sample_targets():
+    return T.TargetsFrame(seq=513, flags=T.TF_TORQUE_R | T.TF_NECK, goals=SAMPLE_GOALS, arm_speed=1500,
+                          grip_speed=800, neck_speed=2000, arm_torque=600, grip_torque=400, drive_v=-150,
+                          drive_w=300)
+
+
+def test_targets_layout():
+    b = sample_targets().pack()
+    assert len(b) == 54 and b[0] == 0x01
+    assert int.from_bytes(b[1:3], "little") == 513 and b[3] == 0b0101
+    assert int.from_bytes(b[4:6], "little", signed=True) == SAMPLE_GOALS[0]
+    assert int.from_bytes(b[50:52], "little", signed=True) == -150
+    assert T.TargetsFrame.parse(b) == sample_targets()
+
+
+def test_state_roundtrip_and_size():
+    s = T.StateFrame(seq=7, echo=513, flags=T.SF_ACTIVE | T.SF_TORQUE_R | T.SF_NECK_TORQUE,
+                     present=[2000 + i if i != 3 else T.NO_REPLY for i in range(18)], enc=[123456, -654321],
+                     sonar_cm=[18, 120, 0xFFFF, 85], load=[i - 9 for i in range(18)], temp=[30 + i for i in range(18)],
+                     volt_dv=121)
+    b = s.pack()
+    assert len(b) == 95 and b[0] == 0x81
+    assert T.StateFrame.parse(b) == s
+
+
+def test_parse_rejects_wrong_type_or_size():
+    with pytest.raises(T.FrameError):
+        T.TargetsFrame.parse(b"\x81" + bytes(53))
+    with pytest.raises(T.FrameError):
+        T.StateFrame.parse(b"\x81" + bytes(10))
+
+
+def test_cpp_state_fixture_parses():
+    from pathlib import Path
+    p = Path(__file__).resolve().parents[3] / "teensy_microros" / "build" / "teensy_state_cpp.bin"
+    if not p.exists():
+        pytest.skip("run `make -C teensy_microros host-test` first")
+    s = T.StateFrame.parse(p.read_bytes())
+    assert s.seq == 7 and s.echo == 513 and s.present[3] == T.NO_REPLY and s.present[4] == 2004
+    assert s.enc == [123456, -654321] and s.sonar_cm == [18, 120, 0xFFFF, 85] and s.load[0] == -9 and s.volt_dv == 121

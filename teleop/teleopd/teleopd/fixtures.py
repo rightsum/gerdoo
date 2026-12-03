@@ -67,5 +67,9 @@ def write_fixtures(out: Path = FIXTURE_DIR) -> None:
     payload = bytes(range(1, 40)) + b"\x00\x00ab" + bytes(range(200, 256))
     (out / "teensy_wrap.payload.bin").write_bytes(payload)
     (out / "teensy_wrap.bin").write_bytes(TP.wrap(payload))
+    targets = TP.TargetsFrame(seq=513, flags=TP.TF_TORQUE_R | TP.TF_NECK, goals=[2048 + 10 * i - 90 for i in range(18)],
+                              arm_speed=1500, grip_speed=800, neck_speed=2000, arm_torque=600, grip_torque=400,
+                              drive_v=-150, drive_w=300)
+    (out / "teensy_targets.bin").write_bytes(targets.pack())
     from .test_video import TestPatternCamera
     (out / "tiny_frame.jpg").write_bytes(TestPatternCamera(size=(64, 36)).frame(1, 0.0, 0.0))
