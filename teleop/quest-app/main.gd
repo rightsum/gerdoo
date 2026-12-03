@@ -39,6 +39,9 @@ func _ready() -> void:
 			_shot_path = a.trim_prefix("--screenshot=")
 		elif a.begins_with("--after="):
 			_shot_at = float(a.trim_prefix("--after="))
+	if not link.is_paired():   # no pair.cfg: pair with the code on the robot's touchscreen
+		$Pairing.paired.connect(func(): link.load_pair_cfg())
+		$Pairing.start()
 	link.state_received.connect(_on_state)
 	$Input.pressed.connect(_on_pressed)
 	video.frame_ready.connect(_on_frame)

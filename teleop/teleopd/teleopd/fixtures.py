@@ -49,6 +49,33 @@ def sample_action() -> P.ActionPacket:
     return P.ActionPacket(session=0x1234ABCD, seq=6, nonce=0xCAFEF00D, page="Lights", item=2, value=70.0)
 
 
+PAIR_CODE, PAIR_NONCE = "123456", bytes(range(16))
+
+
+def _pairing_fixtures(out: Path, blobs: dict) -> None:
+    """A TEST-ONLY RSA key (never used anywhere else) and pairing packets for the GDScript tests. The key and the
+    reply (RSA padding is random) are made once and then reused, so the fixtures stay byte-stable."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    src_key, src_reply = FIXTURE_DIR / "pair_test_key.pem", FIXTURE_DIR / "pair_reply.bin"
+    if src_key.exists():
+        key_pem = src_key.read_bytes()
+        priv = serialization.load_pem_private_key(key_pem, password=None)
+    else:
+        priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        key_pem = priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                     serialization.NoEncryption())
+    pub_pem = priv.public_key().public_bytes(serialization.Encoding.PEM,
+                                             serialization.PublicFormat.SubjectPublicKeyInfo)
+    reply = src_reply.read_bytes() if src_reply.exists() else P.pack_pair_reply(
+        P.PAIR_OK, 0, PAIR_NONCE, priv.public_key().encrypt(KEY, padding.PKCS1v15()), PAIR_CODE)
+    (Path(out) / "pair_test_key.pem").write_bytes(key_pem)
+    blobs["pair_request"] = (P.pack_pair_request(PAIR_NONCE, pub_pem, PAIR_CODE),
+                             {"code": PAIR_CODE, "nonce_hex": PAIR_NONCE.hex(), "pub_pem": pub_pem.decode()})
+    blobs["pair_reply"] = (reply, {"code": PAIR_CODE, "nonce_hex": PAIR_NONCE.hex(), "key_hex": KEY.hex()})
+    blobs["robot_hello"] = (P.pack_robot_hello("Gerdoo", 47100), {"name": "Gerdoo", "port": 47100})
+
+
 def write_fixtures(out: Path = FIXTURE_DIR) -> None:
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -69,6 +96,7 @@ def write_fixtures(out: Path = FIXTURE_DIR) -> None:
         "video": (frag, {"cam": 0, "frag_idx": 0, "frag_count": 1, "frame_id": 42, "t_capture_us": 123456,
                          "pan": 0.25, "tilt": -0.125, "payload_len": 40}),
     }
+    _pairing_fixtures(out, blobs)
     for name, (blob, fields) in blobs.items():
         (out / f"{name}.bin").write_bytes(blob)
         (out / f"{name}.json").write_text(json.dumps(fields, indent=1, ensure_ascii=False) + "\n")

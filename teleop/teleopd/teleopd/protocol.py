@@ -353,6 +353,74 @@ def unpack_action(b: bytes, key: bytes) -> ActionPacket:
     return ActionPacket(session, seq, nonce, page, item, value)
 
 
+# ---------- pairing (spec 6.9): no long-term key yet; the one-time code on the robot's screen authenticates ----------
+PAIR_OK, PAIR_WRONG, PAIR_NO_WINDOW = 0, 1, 2
+_PAIRQ = struct.Struct("<4s16sH")
+_PAIRR = struct.Struct("<4sBB16sH")
+
+
+def _code_mac(code: str, data: bytes) -> bytes:
+    return hmac.new(code.encode(), data, hashlib.sha256).digest()
+
+
+def pack_discover(app_id: bytes) -> bytes:
+    """GDD1, broadcast by an unpaired headset."""
+    return b"GDD1" + app_id[:16].ljust(16, b"\0")
+
+
+def unpack_discover(b: bytes) -> bytes:
+    if len(b) != 20 or b[:4] != b"GDD1":
+        raise FormatError("bad discovery")
+    return b[4:]
+
+
+def pack_robot_hello(name: str, port: int) -> bytes:
+    raw = _cut(name, 32)
+    return b"GDD2" + bytes([len(raw)]) + raw + struct.pack("<H", port)
+
+
+def unpack_robot_hello(b: bytes) -> tuple[str, int]:
+    if len(b) < 7 or b[:4] != b"GDD2" or len(b) != 4 + 1 + b[4] + 2:
+        raise FormatError("bad robot hello")
+    return b[5:5 + b[4]].decode(errors="replace"), struct.unpack_from("<H", b, 5 + b[4])[0]
+
+
+def pack_pair_request(nonce_a: bytes, pem: bytes, code: str) -> bytes:
+    """GDQ1: the headset's RSA public key, proven to come from someone who read the code."""
+    body = _PAIRQ.pack(b"GDQ1", nonce_a, len(pem)) + pem
+    return body + _code_mac(code, b"GDQ1" + nonce_a + pem)
+
+
+def unpack_pair_request(b: bytes) -> tuple[bytes, bytes, bytes]:
+    if len(b) < _PAIRQ.size + 32 or b[:4] != b"GDQ1":
+        raise FormatError("bad pairing request")
+    _, nonce, n = _PAIRQ.unpack_from(b)
+    if len(b) != _PAIRQ.size + n + 32:
+        raise FormatError("pairing request length mismatch")
+    return nonce, b[_PAIRQ.size:_PAIRQ.size + n], b[-32:]
+
+
+def pack_pair_reply(status: int, tries_left: int, nonce_a: bytes, ciphertext: bytes = b"", code: str | None = None) -> bytes:
+    """GDR1: on success the long-term key, RSA-encrypted to the headset, with an HMAC under the code."""
+    body = _PAIRR.pack(b"GDR1", status, tries_left, nonce_a, len(ciphertext)) + ciphertext
+    mac = _code_mac(code, b"GDR1" + nonce_a + ciphertext) if code is not None else bytes(32)
+    return body + mac
+
+
+def unpack_pair_reply(b: bytes) -> dict:
+    if len(b) < _PAIRR.size + 32 or b[:4] != b"GDR1":
+        raise FormatError("bad pairing reply")
+    _, status, tries, nonce, n = _PAIRR.unpack_from(b)
+    if len(b) != _PAIRR.size + n + 32:
+        raise FormatError("pairing reply length mismatch")
+    return {"status": status, "tries_left": tries, "nonce": nonce,
+            "ciphertext": b[_PAIRR.size:_PAIRR.size + n], "mac": b[-32:]}
+
+
+def verify_pair_reply(r: dict, code: str, nonce_a: bytes) -> bool:
+    return r["nonce"] == nonce_a and hmac.compare_digest(r["mac"], _code_mac(code, b"GDR1" + nonce_a + r["ciphertext"]))
+
+
 # ---------- video fragments (teleopd -> Quest), no HMAC ----------
 _FRAG = struct.Struct("<4sBBHHHIQff")
 assert _FRAG.size == 32

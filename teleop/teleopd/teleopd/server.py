@@ -56,8 +56,11 @@ class ServerConfig:
 class TeleopCore:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
-                 dataset: str = "", panel=None):
+                 dataset: str = "", panel=None, pairing=None, robot_name: str = "Gerdoo"):
         self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
+        self.pairing = pairing     # pairing_service.PairingService: a code on the robot's screen (phase 6)
+        self.robot_name = robot_name
+        self.pairing_out: list[tuple[bytes, tuple]] = []
         self.panel = panel         # panel.PanelProxy: the web panel's slow controls (phase 6)
         self.menu_seq = 0
         self.menu_sent: dict[str, str] = {}
@@ -123,6 +126,16 @@ class TeleopCore:
     def on_packet(self, data: bytes, addr, now: float) -> None:
         magic = data[:4]
         try:
+            if magic in (b"GDD1", b"GDQ1"):    # pairing: no long-term key on these, the screen's code is the proof
+                if self.pairing is not None:
+                    dest = (addr[0], self.cfg.app_state_port)
+                    if magic == b"GDD1":
+                        P.unpack_discover(data)
+                        self.pairing.discover(now)
+                        self.pairing_out.append((P.pack_robot_hello(self.robot_name, self.cfg.port), dest))
+                    else:
+                        self.pairing_out.append((self.pairing.handle_request(data, now), dest))
+                return
             if magic == b"GDA1":
                 a = P.unpack_action(data, self.key)
                 if self.panel is not None and a.session == self.gate.session and self.nonces.valid(a.nonce, now):
@@ -314,6 +327,8 @@ class TeleopCore:
             self._record(now, edges, link_ok, rs, grips, arm_q, assist)
 
         out: list[tuple[bytes, tuple]] = []
+        if self.pairing_out:
+            out, self.pairing_out = self.pairing_out, []
         if self.client_ip is None:
             return out
         if self.tick_n % 2 == 0:
@@ -472,10 +487,11 @@ class _Proto(asyncio.DatagramProtocol):
 class TeleopServer:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
-                 dataset: str = "", panel=None):
+                 dataset: str = "", panel=None, pairing=None):
         self.cfg = cfg
         self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera, wrist_cams=wrist_cams,
-                               lidar=lidar, recorder=recorder, tasks=tasks, dataset=dataset, panel=panel)
+                               lidar=lidar, recorder=recorder, tasks=tasks, dataset=dataset, panel=panel,
+                               pairing=pairing)
         self.port: int | None = None
 
     async def run(self, stop: asyncio.Event) -> None:

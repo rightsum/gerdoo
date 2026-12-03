@@ -173,6 +173,56 @@ static func pack_action(f: Dictionary, key: PackedByteArray) -> PackedByteArray:
 	return _signed(s, key)
 
 
+# ---- pairing (spec 6.9): before a key exists; the one-time code on the robot's screen authenticates ----
+static func _code_mac(code: String, data: PackedByteArray) -> PackedByteArray:
+	return Crypto.new().hmac_digest(HashingContext.HASH_SHA256, code.to_utf8_buffer(), data)
+
+
+static func pack_discover(id: PackedByteArray) -> PackedByteArray:
+	var b := "GDD1".to_ascii_buffer()
+	var pad := id.slice(0, 16)
+	pad.resize(16)
+	b.append_array(pad)
+	return b
+
+
+static func unpack_robot_hello(b: PackedByteArray) -> Dictionary:
+	if b.size() < 7 or b.slice(0, 4).get_string_from_ascii() != "GDD2" or b.size() != 7 + b[4]:
+		return {}
+	return {"name": b.slice(5, 5 + b[4]).get_string_from_utf8(), "port": b[5 + b[4]] | (b[6 + b[4]] << 8)}
+
+
+static func pack_pair_request(nonce: PackedByteArray, pem: PackedByteArray, code: String) -> PackedByteArray:
+	var s := _buf()
+	s.put_data("GDQ1".to_ascii_buffer())
+	s.put_data(nonce)
+	s.put_u16(pem.size())
+	s.put_data(pem)
+	var signed := "GDQ1".to_ascii_buffer()
+	signed.append_array(nonce)
+	signed.append_array(pem)
+	var b := s.data_array
+	b.append_array(_code_mac(code, signed))
+	return b
+
+
+static func unpack_pair_reply(b: PackedByteArray) -> Dictionary:
+	if b.size() < 24 + 32 or b.slice(0, 4).get_string_from_ascii() != "GDR1":
+		return {}
+	var n := b[22] | (b[23] << 8)
+	if b.size() != 24 + n + 32:
+		return {}
+	return {"status": b[4], "tries_left": b[5], "nonce": b.slice(6, 22), "ciphertext": b.slice(24, 24 + n),
+		"mac": b.slice(b.size() - 32)}
+
+
+static func verify_pair_reply(r: Dictionary, code: String, nonce: PackedByteArray) -> bool:
+	var signed := "GDR1".to_ascii_buffer()
+	signed.append_array(nonce)
+	signed.append_array(r.ciphertext)
+	return r.nonce == nonce and r.mac == _code_mac(code, signed)
+
+
 static func unpack_lidar(b: PackedByteArray, key: PackedByteArray) -> Dictionary:
 	var body := _body(b, key, "GDL1", 18)
 	if body.is_empty():

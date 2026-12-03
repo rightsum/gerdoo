@@ -1,4 +1,4 @@
-[gd_scene load_steps=15 format=3]
+[gd_scene load_steps=17 format=3]
 
 [ext_resource type="Script" path="res://main.gd" id="1"]
 [ext_resource type="Script" path="res://net/link.gd" id="2"]
@@ -14,6 +14,8 @@
 [ext_resource type="Script" path="res://hud/menu.gd" id="12"]
 [ext_resource type="Script" path="res://xr/pointer.gd" id="13"]
 [ext_resource type="Script" path="res://hud/rec_panel.gd" id="14"]
+[ext_resource type="Script" path="res://net/pairing.gd" id="15"]
+[ext_resource type="Script" path="res://hud/keypad.gd" id="16"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1")
@@ -102,3 +104,12 @@ link = NodePath("../Link")
 input = NodePath("../Input")
 hud = NodePath("../Hud")
 pointer = NodePath("../Pointer")
+
+[node name="Pairing" type="Node" parent="."]
+script = ExtResource("15")
+
+[node name="Keypad" type="Node" parent="." node_paths=PackedStringArray("hud", "pointer", "pairing")]
+script = ExtResource("16")
+hud = NodePath("../Hud")
+pointer = NodePath("../Pointer")
+pairing = NodePath("../Pairing")

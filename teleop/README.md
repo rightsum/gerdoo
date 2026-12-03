@@ -17,7 +17,7 @@ real LiDAR, and recording LeRobot datasets. Nothing has been flashed or deployed
 ```bash
 # Python service
 python3 -m venv teleop/teleopd/.venv
-teleop/teleopd/.venv/bin/pip install numpy pillow trimesh pytest pyserial pyarrow pandas   # + ffmpeg on PATH
+teleop/teleopd/.venv/bin/pip install numpy pillow trimesh pytest pyserial pyarrow pandas cryptography   # + ffmpeg on PATH
 cd teleop/teleopd && .venv/bin/python -m pytest -q          # 183 tests
 
 # Godot 4.7.2 + export templates + the OpenXR vendors addon 5.2.0 (downloads to ~/.local/share/gerdoo-tools)

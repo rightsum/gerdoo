@@ -195,9 +195,38 @@ def face():
     return resp
 
 
+# What the VR teleop service (teleopd) asks the touchscreen to show: a pairing code, "Headset paired", "Stopped".
+# In memory only: a restart clears it, and it is never written to state.json.
+_vr = {}
+_vr_lock = threading.Lock()
+VR_KEYS = ("pair_code", "pair_until", "paired", "live", "stopped")
+
+
+def vr_state():
+    with _vr_lock:
+        return dict(_vr)
+
+
 @app.route("/api/state")
 def api_state():
-    return jsonify(load_state())
+    return jsonify({**load_state(), "vr": vr_state()})
+
+
+@app.route("/api/vr/screen", methods=["POST"])
+def api_vr_screen():
+    """teleopd (localhost only) sets what the face page shows for VR: the pairing code and the paired notice."""
+    if not local_only():
+        return jsonify(error="local only"), 403
+    data = request.get_json(silent=True) or {}
+    with _vr_lock:
+        for k in VR_KEYS:
+            if k in data:
+                _vr[k] = data[k]
+        if data.get("paired"):
+            _vr["paired_at"] = time.time()
+        out = dict(_vr)
+    broadcast({**load_state(), "vr": out})
+    return jsonify(vr=out)
 
 
 @app.route("/api/events")

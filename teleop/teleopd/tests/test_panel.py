@@ -42,7 +42,7 @@ def item(page, label):
 
 def test_pages_from_flask():
     p = PanelProxy(http=FakeFlask(), poll_s=0.05)
-    assert wait(lambda: p.pages()["Face & mood"]["items"])
+    assert wait(lambda: all(pg["items"] for pg in p.pages().values()))   # the first poll fills pages one by one
     pages = p.pages()
     assert set(pages) == set(PAGES)
     mood = item(pages["Face & mood"]["items"], "Mood")
@@ -59,7 +59,7 @@ def test_pages_from_flask():
 def test_actions_map_to_flask_routes():
     f = FakeFlask()
     p = PanelProxy(http=f, poll_s=0.05)
-    assert wait(lambda: p.pages()["Face & mood"]["items"])
+    assert wait(lambda: all(pg["items"] for pg in p.pages().values()))
     mood = item(p.pages()["Face & mood"]["items"], "Mood")["id"]
     p.act("Face & mood", mood, 2.0)
     p.act("Lights", item(p.pages()["Lights"]["items"], "Level")["id"], 70.0)

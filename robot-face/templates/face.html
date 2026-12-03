@@ -37,6 +37,18 @@
     }
     #voice-caption.show { opacity: 0.85; }
 
+    /* ---- VR teleop: the pairing code, "Headset paired" (teleopd via /api/vr/screen) ---- */
+    #vr-overlay {
+      position: fixed; left: 50%; top: 6vh; transform: translateX(-50%);
+      min-width: 42vw; padding: 2.4vh 3vw; border-radius: 2.4vh; text-align: center;
+      background: rgba(8, 12, 20, 0.86); border: 0.3vh solid rgba(80, 220, 255, 0.55);
+      font: 500 3vh/1.35 ui-sans-serif, system-ui, sans-serif; color: #e8f6ff;
+      display: none; z-index: 20;
+    }
+    #vr-overlay.show { display: block; }
+    #vr-overlay .code { font: 700 11vh/1.1 ui-monospace, monospace; letter-spacing: 0.12em; margin: 1vh 0; }
+    #vr-overlay .small { font-size: 2.4vh; opacity: 0.75; }
+
     /* ---- Toolbar ---------------------------------------------------------
        Always present, in both face and video mode. It exists because the wake
        word cannot be heard over the robot's own speaker at volume, so touch is
@@ -126,6 +138,7 @@
   </div>
 
   <div id="voice-caption"></div>
+  <div id="vr-overlay"></div>
   <!-- Agent audio elements are appended here. A detached <audio> does not
        autoplay in Firefox, which is what the kiosk runs. Must live OUTSIDE the
        renderer branch — it is needed by both. -->
@@ -203,8 +216,28 @@
       caption.classList.toggle('show', !!text);
     }
 
+    // VR teleop overlay: what teleopd asked for (state.vr), redrawn every second for the countdown.
+    let vr = {};
+    function drawVr() {
+      const el = document.getElementById('vr-overlay');
+      const now = Date.now() / 1000;
+      let html = '';
+      if (vr.pair_code && (vr.pair_until || 0) > now) {
+        const c = String(vr.pair_code).replace(/[^0-9]/g, '').slice(0, 6);
+        const left = Math.max(0, Math.round(vr.pair_until - now));
+        html = `<div>Pair the VR headset: type this code</div><div class="code">${c.slice(0, 3)} ${c.slice(3)}</div>` +
+               `<div class="small">${left} s</div>`;
+      } else if (vr.paired && vr.paired_at && now - vr.paired_at < 10) {
+        html = '<div>Headset paired</div>';
+      }
+      el.innerHTML = html;
+      el.classList.toggle('show', html !== '');
+    }
+    setInterval(drawVr, 1000);
+
     function apply(state) {
       if (!state) return;
+      if (state.vr) { vr = state.vr; drawVr(); }
 
       const v = state.voice || 'idle';
       const look = VOICE_LOOK[v];
