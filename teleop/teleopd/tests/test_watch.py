@@ -29,7 +29,8 @@ def test_watch_prints_angles_and_never_torques():
         flags.append(fake.targets.flags if fake.targets else 0)
 
     lines = watch_lines(robot, rig, ticks=40, dt=0.01, every=20, advance=advance)
-    assert lines and "R" in lines[-1] and "+28.6" in lines[-1] and "tip" in lines[-1]
+    r_line = [line for line in lines if line.startswith("R ")][-1]
+    assert "j2  +28.7" in r_line and "tip" in r_line  # 0.5 rad lands on display 2374 = 28.65 degrees
     assert "L  uncalibrated" in "\n".join(lines)
     assert set(flags) == {0}
     assert not fake.flags & (TP.SF_TORQUE_R | TP.SF_TORQUE_L | TP.SF_NECK_TORQUE)
