@@ -14,6 +14,7 @@ const SECTIONS := ["Arms", "Neck & camera", "Drive", "Recording", "Face & mood",
 var settings := Settings.new()
 var panel: HudPanel
 var _section := "Arms"
+var _task_buttons: Array[Button] = []
 var _content: VBoxContainer
 var _tabs := {}
 var _since_send := 0.0
@@ -64,6 +65,38 @@ func _ready() -> void:
 	_content.add_theme_constant_override("separation", 14)
 	body.add_child(_content)
 	show_section("Arms")
+
+
+func task_buttons() -> Array[Button]:
+	return _task_buttons
+
+
+func _recording_page() -> void:
+	var st: Dictionary = link.last_state if link else {}
+	var t: Dictionary = link.last_tasks if link else {}
+	_content.add_child(UI.label("Dataset %s · %d episodes" % [t.get("dataset", "?"), int(st.get("rec_saved", 0))], 26,
+		UI.SOFT))
+	_content.add_child(UI.para("B starts and stops an episode; then Save or Discard. Task:", 560, 24))
+	_task_buttons.clear()
+	var tasks: Array = t.get("tasks", [])
+	for i in tasks.size():
+		var b := Button.new()
+		b.text = tasks[i]
+		b.toggle_mode = true
+		b.button_pressed = int(round(settings.values[Settings.TASK])) == i
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		var idx := i
+		b.pressed.connect(func():
+			settings.set_value(Settings.TASK, idx)
+			for k in _task_buttons.size():
+				_task_buttons[k].button_pressed = k == idx
+			_since_send = 99.0)
+		_content.add_child(b)
+		_task_buttons.append(b)
+	if tasks.is_empty():
+		_content.add_child(UI.para("No task list yet (teleopd sends it while recording is on).", 560, 24))
+	_content.add_child(UI.para("Edit the tasks on the robot: ~/.config/gerdoo/tasks.txt, one per line.", 560, 22,
+		UI.MUTED))
 
 
 func toggle() -> void:
@@ -134,6 +167,8 @@ func show_section(s: String) -> void:
 			_content.add_child(row)
 			_slider("Max speed", Settings.MAX_DRIVE_SPEED, 0.05, 0.30, 0.01, "%.2f m/s")
 			_content.add_child(UI.para("The 15 cm stop is always on, whatever the setting.", 560))
+		"Recording":
+			_recording_page()
 		"Battery":
 			var st: Dictionary = link.last_state
 			var pct: int = st.get("battery_pct", 255)

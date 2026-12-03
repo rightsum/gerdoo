@@ -18,6 +18,9 @@ static func pills(s: Dictionary, rtt_ms: float) -> Array:
 	var mode: int = s.get("mode", 0)
 	var out := []
 	out.append({"text": "Simulator", "tone": "muted"} if int(s.get("flags", 0)) & 4 else {"text": "Robot", "tone": "arms"})
+	var rec := rec_pill(s)
+	if not rec.is_empty():
+		out.append(rec)
 	out.append({"text": "Neck follows head", "tone": "live"} if s.get("neck_follow", 0) else
 		{"text": "Neck holding", "tone": "muted"})
 	out.append({"text": ARMS_TEXT.get(mode, "Arms ?"), "tone": "muted" if mode == 0 else "arms"})
@@ -25,6 +28,22 @@ static func pills(s: Dictionary, rtt_ms: float) -> Array:
 	out.append({"text": "battery ?" if pct == 255 else "%d%%" % pct, "tone": "plain"})
 	out.append({"text": "%d ms" % int(rtt_ms), "tone": "plain"})
 	return out
+
+
+static func clock(seconds: float) -> String:
+	var t := int(seconds)
+	return "%d:%02d" % [t / 60, t % 60]
+
+
+static func rec_pill(s: Dictionary) -> Dictionary:
+	match int(s.get("rec_state", 0)):
+		1:
+			return {"text": "REC " + clock(s.get("rec_seconds", 0.0)), "tone": "rec"}
+		2:
+			return {"text": "Save or discard? " + clock(s.get("rec_seconds", 0.0)), "tone": "rec"}
+	if int(s.get("rec_saving", 0)) > 0:
+		return {"text": "Saving %d" % int(s.rec_saving), "tone": "plain"}
+	return {}
 
 
 static func _min_range(r: PackedInt32Array, deg: int, half: int) -> float:

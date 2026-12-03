@@ -3,7 +3,7 @@ extends RefCounted
 
 func test_defaults_match_teleopd() -> void:
 	var s := Settings.new()
-	T.eq(s.packet_values(), {1: 1.0, 2: 90.0, 3: 0.4, 4: 0.6, 5: 2.0, 6: 0.3}, "defaults")
+	T.eq(s.packet_values(), {1: 1.0, 2: 90.0, 3: 0.4, 4: 0.6, 5: 2.0, 6: 0.3, 7: 0.0}, "defaults")
 
 
 func test_clamps() -> void:
@@ -38,3 +38,11 @@ func test_pointer_hit_uv() -> void:
 	T.ok(uv.is_equal_approx(Vector2(0.25, 0.25)), "upper-left quarter: %s" % uv)
 	T.eq(Pointer.hit_uv(Vector3(2, 1.5, 0), Vector3(0, 0, -1), panel, Vector2(1.0, 0.5)), Vector2(-1, -1), "miss")
 	T.eq(Pointer.hit_uv(Vector3(0, 1.5, 0), Vector3(0, 0, 1), panel, Vector2(1.0, 0.5)), Vector2(-1, -1), "behind")
+
+
+func test_task_index_setting() -> void:
+	var s := Settings.new()
+	s.set_value(Settings.TASK, 40.0)
+	T.near(s.packet_values()[7], 31.0, 1e-9, "task index clamped to 31")
+	s.set_value(Settings.TASK, 1.4)
+	T.near(s.packet_values()[7], 1.0, 1e-9, "whole numbers")

@@ -53,9 +53,8 @@ func _on_state(s: Dictionary) -> void:
 		sim.active = false
 
 
-func _on_pressed(button: String) -> void:
-	if button == "b":
-		hud.add_note("Recording comes in a later step.")
+func _on_pressed(_button: String) -> void:
+	pass  # B (record) is decided by teleopd; its notes come back in the state
 
 
 func _on_frame(cam: int, tex: Texture2D, meta: Dictionary) -> void:

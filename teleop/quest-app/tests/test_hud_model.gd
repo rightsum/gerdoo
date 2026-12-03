@@ -67,3 +67,15 @@ func test_closest_text() -> void:
 	var none := PackedInt32Array()
 	none.resize(360)
 	T.eq(HudModel.closest(none).text, "", "nothing seen")
+
+
+func test_pills_recording() -> void:
+	var p := HudModel.pills({"mode": 4, "neck_follow": 1, "battery_pct": 94, "flags": 0, "rec_state": 1,
+		"rec_seconds": 75.4}, 18.0)
+	T.eq(p[1].text, "REC 1:15", "recording pill second, minutes:seconds")
+	T.eq(p[1].tone, "rec", "red")
+	p = HudModel.pills({"mode": 0, "flags": 0, "rec_state": 2, "rec_seconds": 9.0}, 18.0)
+	T.eq(p[1].text, "Save or discard? 0:09", "pending")
+	p = HudModel.pills({"mode": 0, "flags": 0, "rec_state": 0, "rec_saving": 2}, 18.0)
+	T.eq(p[1].text, "Saving 2", "encodes still running")
+	T.eq(p[1].tone, "plain", "saving is plain")

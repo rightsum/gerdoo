@@ -1,4 +1,4 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=15 format=3]
 
 [ext_resource type="Script" path="res://main.gd" id="1"]
 [ext_resource type="Script" path="res://net/link.gd" id="2"]
@@ -13,6 +13,7 @@
 [ext_resource type="Script" path="res://hud/drive_warn.gd" id="11"]
 [ext_resource type="Script" path="res://hud/menu.gd" id="12"]
 [ext_resource type="Script" path="res://xr/pointer.gd" id="13"]
+[ext_resource type="Script" path="res://hud/rec_panel.gd" id="14"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1")
@@ -94,3 +95,10 @@ pointer = NodePath("../Pointer")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, -2)
 pixel_size = 0.002
 text = "Gerdoo Teleop · not connected"
+
+[node name="RecPanel" type="Node" parent="." node_paths=PackedStringArray("link", "input", "hud", "pointer")]
+script = ExtResource("14")
+link = NodePath("../Link")
+input = NodePath("../Input")
+hud = NodePath("../Hud")
+pointer = NodePath("../Pointer")

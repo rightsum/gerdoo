@@ -6,6 +6,7 @@ extends Node
 signal state_received(s: Dictionary)
 signal lidar_received(ranges_mm: PackedInt32Array)
 signal note_received(id: int, text: String)
+signal tasks_received(t: Dictionary)
 
 const STATE_PORT := 47110
 
@@ -18,6 +19,7 @@ var nonce := 0
 var connected := false
 var rtt_ms := -1.0
 var last_state: Dictionary = {}
+var last_tasks: Dictionary = {}   # {dataset, tasks} from GDT1
 var _udp := PacketPeerUDP.new()
 var _last_state_ms := -100000
 var _last_note := -1
@@ -91,6 +93,11 @@ func poll() -> void:
 			if s.note_id != 0 and s.note_id != _last_note:
 				_last_note = s.note_id
 				note_received.emit(s.note_id, s.note)
+		elif magic == "GDT1":
+			var t := GProto.unpack_tasks(b, key)
+			if not t.is_empty():
+				last_tasks = t
+				tasks_received.emit(t)
 		elif magic == "GDL1":
 			var l := GProto.unpack_lidar(b, key)
 			if not l.is_empty():

@@ -9,7 +9,7 @@ extends Node
 
 signal pressed(button: String)
 
-const NAMES := ["x", "y", "a", "b", "l_click", "r_click", "l_trig", "r_trig", "fold"]
+const NAMES := ["x", "y", "a", "b", "l_click", "r_click", "l_trig", "r_trig", "fold", "save", "discard"]
 const RECENTER_HOLD_S := 0.3
 
 var focused := false
