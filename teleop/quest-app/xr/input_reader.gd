@@ -14,6 +14,8 @@ const NAMES := ["x", "y", "a", "b", "l_click", "r_click", "l_trig", "r_trig"]
 var focused := false
 var visible := false
 var desktop := {}  # set by DesktopDriver when OpenXR is not running
+var _inject := 0
+var _inject_frames := 0
 var _prev_bits := 0
 
 
@@ -24,6 +26,12 @@ static func pack_buttons(b: Dictionary) -> int:
 		if b.get(order[i], false):
 			bits |= 1 << i
 	return bits
+
+
+## Press a button from the UI (e.g. the menu's "Fold now" = X): held for 3 packets so teleopd sees the edge.
+func inject(name: String) -> void:
+	_inject |= 1 << NAMES.find(name)
+	_inject_frames = 3
 
 
 static func edges(prev_bits: int, bits: int) -> Array:
@@ -88,6 +96,11 @@ func _physics_process(_delta: float) -> void:
 				if k not in ["buttons", "focused"]:
 					f[k] = desktop[k]
 			f.flags = flags(desktop.get("focused", false), true, true, true)
+		if _inject_frames > 0:
+			f.buttons |= _inject
+			_inject_frames -= 1
+			if _inject_frames == 0:
+				_inject = 0
 		for name in edges(_prev_bits, f.buttons):
 			pressed.emit(name)
 		_prev_bits = f.buttons

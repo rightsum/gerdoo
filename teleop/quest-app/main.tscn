@@ -1,4 +1,4 @@
-[gd_scene load_steps=12 format=3]
+[gd_scene load_steps=14 format=3]
 
 [ext_resource type="Script" path="res://main.gd" id="1"]
 [ext_resource type="Script" path="res://net/link.gd" id="2"]
@@ -11,6 +11,8 @@
 [ext_resource type="Script" path="res://hud/arms_layout.gd" id="9"]
 [ext_resource type="Script" path="res://xr/desktop_driver.gd" id="10"]
 [ext_resource type="Script" path="res://hud/drive_warn.gd" id="11"]
+[ext_resource type="Script" path="res://hud/menu.gd" id="12"]
+[ext_resource type="Script" path="res://xr/pointer.gd" id="13"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1")
@@ -75,6 +77,18 @@ link = NodePath("../Link")
 input = NodePath("../Input")
 head_patch = NodePath("../HeadPatch")
 hud = NodePath("../Hud")
+
+[node name="Pointer" type="Node3D" parent="." node_paths=PackedStringArray("right", "input")]
+script = ExtResource("13")
+right = NodePath("../XROrigin3D/Right")
+input = NodePath("../Input")
+
+[node name="Menu" type="Node" parent="." node_paths=PackedStringArray("link", "input", "hud", "pointer")]
+script = ExtResource("12")
+link = NodePath("../Link")
+input = NodePath("../Input")
+hud = NodePath("../Hud")
+pointer = NodePath("../Pointer")
 
 [node name="Status" type="Label3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, -2)
