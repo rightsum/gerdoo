@@ -1,0 +1,19 @@
+extends RefCounted
+
+
+func test_pack_buttons() -> void:
+	T.eq(InputReader.pack_buttons({"x": true, "b": true, "r_click": true}), 0x29, "bits 0, 3, 5")
+	T.eq(InputReader.pack_buttons({}), 0, "none")
+	T.eq(InputReader.pack_buttons({"x": true, "y": true, "a": true, "b": true, "l_click": true, "r_click": true,
+		"l_trig": true, "r_trig": true}), 0xFF, "all")
+
+
+func test_flags() -> void:
+	T.eq(InputReader.flags(true, false, false, true), 9, "focused + right")
+	T.eq(InputReader.flags(true, true, true, true), 15, "all")
+
+
+func test_pose_ok() -> void:
+	T.ok(InputReader.pose_ok(Vector3(0.1, 1.0, -0.3), Quaternion.IDENTITY), "finite")
+	T.ok(not InputReader.pose_ok(Vector3(NAN, 1.0, 0.0), Quaternion.IDENTITY), "nan position")
+	T.ok(not InputReader.pose_ok(Vector3.ZERO, Quaternion(INF, 0, 0, 1)), "inf rotation")

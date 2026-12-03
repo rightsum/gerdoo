@@ -1,6 +1,8 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://main.gd" id="1"]
+[ext_resource type="Script" path="res://net/link.gd" id="2"]
+[ext_resource type="Script" path="res://xr/input_reader.gd" id="3"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1")
@@ -17,6 +19,16 @@ pose = &"aim"
 [node name="Right" type="XRController3D" parent="XROrigin3D"]
 tracker = &"right_hand"
 pose = &"aim"
+
+[node name="Link" type="Node" parent="."]
+script = ExtResource("2")
+
+[node name="Input" type="Node" parent="."]
+script = ExtResource("3")
+camera = NodePath("../XROrigin3D/XRCamera3D")
+left = NodePath("../XROrigin3D/Left")
+right = NodePath("../XROrigin3D/Right")
+link = NodePath("../Link")
 
 [node name="Status" type="Label3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, -2)

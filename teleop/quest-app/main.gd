@@ -2,6 +2,7 @@
 extends Node3D
 
 @onready var status: Label3D = $Status
+@onready var link: RobotLink = $Link
 
 
 func _ready() -> void:
@@ -11,3 +12,12 @@ func _ready() -> void:
 		get_viewport().use_xr = true
 	else:
 		status.text = "Gerdoo Teleop · OpenXR not available"
+
+
+func _process(_delta: float) -> void:
+	if not link.is_paired():
+		status.text = "Gerdoo Teleop · not paired (push pair.cfg with adb)"
+	elif not link.connected:
+		status.text = "Gerdoo Teleop · looking for the robot"
+	else:
+		status.text = "Gerdoo Teleop · connected · %d ms" % int(link.rtt_ms)
