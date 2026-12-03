@@ -21,7 +21,7 @@
 #   3. /dev/ttyACM<N> is NOT stable — observed moving 0 -> 1 -> 0 with nothing
 #      unplugged. Always address the board by its by-id serial-number symlink.
 
-FQBN  := teensy:avr:teensy41:usb=serial2,speed=600,opt=o2std,keys=en-us
+FQBN  := teensy:avr:teensy41:usb=serial3,speed=600,opt=o2std,keys=en-us
 BAUD  := 115200
 MCU   := TEENSY41
 

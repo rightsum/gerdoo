@@ -4,11 +4,11 @@
 #include <vector>
 
 #include "check.h"
-#include "rt/cobs.h"
-#include "rt/crc16.h"
-#include "rt/safety.h"
-#include "rt/sts.h"
-#include "rt/frames.h"
+#include "src/rt/cobs.h"
+#include "src/rt/crc16.h"
+#include "src/rt/safety.h"
+#include "src/rt/sts.h"
+#include "src/rt/frames.h"
 
 static std::vector<uint8_t> file_bytes(const char *path) {
   std::ifstream f(path, std::ios::binary);
