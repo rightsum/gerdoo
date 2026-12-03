@@ -149,6 +149,7 @@ void rtTick() {
     }
   }
   if (!holding) rtWriteTorqueLimits();
+  rtDriveTick(holding);
 
   uint8_t ids[RT_SERVOS];
   int32_t goals[RT_SERVOS];
@@ -179,7 +180,7 @@ void rtTick() {
   State st{};
   st.seq = ++rtSeq;
   st.echo = rtT.seq;
-  st.flags = SF_ACTIVE | (holding ? SF_HOLDING : 0) | (busError ? SF_BUS_ERROR : 0) |
+  st.flags = SF_ACTIVE | (holding ? SF_HOLDING : 0) | (busError ? SF_BUS_ERROR : 0) | rtTakeDriveFlags() |
              (rtApplied & TF_TORQUE_R ? SF_TORQUE_R : 0) | (rtApplied & TF_TORQUE_L ? SF_TORQUE_L : 0) |
              (rtApplied & TF_NECK ? SF_NECK_TORQUE : 0);
   for (int i = 0; i < RT_SERVOS; i++) {
@@ -215,6 +216,7 @@ bool rtRefuses(const char *c) {
 }
 
 void rtStop() {
+  rtWheelsOff();
   for (int g = 0; g < 3; g++) rtSetGroupTorque(g, false);
   rtApplied = 0;
   rtActive = false;
@@ -265,3 +267,105 @@ uint32_t rtLoopMaxTake() {
   rtLoopMaxUs = 0;
   return v;
 }
+
+// ---------------------------------------------------------------------------
+// Wheels in the realtime loop (phase 4): only with TF_DRIVE, not holding, and counts per wheel turn stored.
+// ---------------------------------------------------------------------------
+const float WHEEL_RADIUS_MM = 33.15f, TRACK_MM = 291.3f;   // the URDF's wheels
+const float DRIVE_MAX_DUTY = 0.40f;
+const int16_t DRIVE_V_MAX = 300, DRIVE_W_MAX = 1000;       // mm/s, mrad/s
+const int16_t DRIVE_V_STEP = 5, DRIVE_W_STEP = 20;         // per 10 ms: 0.5 m/s^2, 2 rad/s^2
+const int8_t WHEEL_DIR[2] = {1, 1};                        // check on blocks: forward must turn both wheels forward
+const int DRIVE_EEPROM = 200;                              // magic 0xD5, u32 counts per wheel turn, checksum
+
+uint32_t driveCountsPerRev = 0;
+int16_t rtV = 0, rtW = 0;
+int32_t rtEncPrev[2] = {0, 0};
+bool rtEncPrimed = false;
+uint8_t rtDriveFlags = 0;
+SpeedPI rtPI[2] = {{0.002f, 0.02f, 0.0f, DRIVE_MAX_DUTY}, {0.002f, 0.02f, 0.0f, DRIVE_MAX_DUTY}};
+
+void driveCalLoad() {
+  uint8_t b[6];
+  for (int i = 0; i < 6; i++) b[i] = EEPROM.read(DRIVE_EEPROM + i);
+  uint8_t sum = (b[0] + b[1] + b[2] + b[3] + b[4]) & 0xFF;
+  uint32_t c = b[1] | (b[2] << 8) | ((uint32_t)b[3] << 16) | ((uint32_t)b[4] << 24);
+  driveCountsPerRev = (b[0] == 0xD5 && b[5] == sum && c >= 10 && c <= 1000000) ? c : 0;
+}
+
+void driveCalCmd(const char *args) {
+  if (*args) {
+    long c = atol(args);
+    if (rtActive || c < 10 || c > 1000000) {
+      Serial.println("DRIVE CAL refused: usage DRIVE CAL <counts per wheel turn 10-1000000>, not in realtime mode");
+      return;
+    }
+    uint8_t b[6] = {0xD5, (uint8_t)(c & 0xFF), (uint8_t)(c >> 8), (uint8_t)(c >> 16), (uint8_t)(c >> 24), 0};
+    b[5] = (b[0] + b[1] + b[2] + b[3] + b[4]) & 0xFF;
+    for (int i = 0; i < 6; i++) EEPROM.update(DRIVE_EEPROM + i, b[i]);
+    driveCalLoad();
+  }
+  Serial.print("DRIVE CAL counts_per_rev=");  Serial.println(driveCountsPerRev);
+}
+
+void rtWheelsOff() {
+  for (Drive &d : drives) {
+    d.duty = d.targetDuty = 0;
+    driveApply(d);
+    digitalWrite(d.en, LOW);
+  }
+  rtPI[0].reset();
+  rtPI[1].reset();
+  rtV = rtW = 0;
+}
+
+void rtDriveTick(bool holding) {
+  int32_t e[2] = {encLeft.read(), encRight.read()};
+  float meas[2] = {0.0f, 0.0f};
+  if (rtEncPrimed) {
+    for (int k = 0; k < 2; k++)
+      meas[k] = WHEEL_DIR[k] * wheel_mm_s(e[k] - rtEncPrev[k], (float)driveCountsPerRev, WHEEL_RADIUS_MM, 0.01f);
+  }
+  rtEncPrev[0] = e[0];
+  rtEncPrev[1] = e[1];
+  rtEncPrimed = true;
+  rtDriveFlags = 0;
+  if (holding || !(rtT.flags & TF_DRIVE) || driveCountsPerRev == 0) {   // stop at once, no coasting ramp
+    rtWheelsOff();
+    return;
+  }
+  rtV = ramp(rtV, constrain(rtT.drive_v, -DRIVE_V_MAX, DRIVE_V_MAX), DRIVE_V_STEP);
+  rtW = ramp(rtW, constrain(rtT.drive_w, -DRIVE_W_MAX, DRIVE_W_MAX), DRIVE_W_STEP);
+  uint32_t now = millis();
+  uint16_t cm[4];
+  uint32_t age[4];
+  for (int j = 0; j < 4; j++) {
+    bool fresh = sonarState[j] == SONAR_OK || sonarState[j] == SONAR_FAR;   // FAR = nothing in range
+    cm[j] = sonarState[j] == SONAR_OK ? (uint16_t)(sonarCm[j] + 0.5f) : 0xFFFF;
+    age[j] = fresh ? now - sonarReadAt[j] : 100000;                         // silent sensor: never "clear"
+  }
+  int16_t v = stop_rule(rtV, cm, age, &rtDriveFlags);
+  if (rtDriveFlags & (SF_STOP_FRONT | SF_STOP_BACK)) rtV = v;             // don't keep pushing against it
+  float vl, vr;
+  diff_drive(v, rtW, TRACK_MM, &vl, &vr);
+  float target[2] = {vl, vr};
+  for (int k = 0; k < 2; k++) {
+    float duty = rtPI[k].step(target[k], meas[k], 0.01f);
+    Drive &d = drives[k];
+    d.duty = (int)(WHEEL_DIR[k] * duty * 4095.0f);
+    digitalWrite(d.en, HIGH);
+    driveApply(d);
+  }
+}
+
+// The next ultrasonic to fire: while driving, only the pair facing the direction of travel.
+uint8_t rtNextSonar(uint8_t i) {
+  uint8_t mask = (rtActive && (rtT.flags & TF_DRIVE)) ? sonar_mask(rtV, rtW) : 0b1111;
+  for (uint8_t k = 1; k <= 4; k++) {
+    uint8_t j = (i + k) % 4;
+    if (mask & (1 << j)) return j;
+  }
+  return (i + 1) % 4;
+}
+
+uint8_t rtTakeDriveFlags() { return rtDriveFlags; }
