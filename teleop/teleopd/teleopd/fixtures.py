@@ -1,0 +1,55 @@
+"""Golden packets shared with the Godot tests (teleop/fixtures). Regenerate: python -m teleopd fixtures."""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+from . import protocol as P
+
+FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures"
+KEY = b"\x11" * 32
+
+
+def sample_control() -> P.ControlPacket:
+    return P.ControlPacket(session=0x1234ABCD, seq=77, nonce=0xCAFEF00D, t_quest_us=123456789012, flags=0b1111,
+                           buttons=P.B_X | P.B_B | P.B_RCLICK, head_pos=[0.01, 1.62, -0.05],
+                           head_quat=[0.0, 0.2588190451, 0.0, 0.9659258263], left_pos=[-0.2, 1.1, -0.3],
+                           left_quat=[0.1, 0.0, 0.0, 0.99498743710662], right_pos=[0.2, 1.05, -0.35],
+                           right_quat=[0.0, 0.0, 0.0, 1.0], l_squeeze=0.25, r_squeeze=1.0, l_trigger=0.0,
+                           r_trigger=0.75, l_stick=[-0.5, 0.0], r_stick=[0.0, 0.9])
+
+
+def sample_state() -> P.StatePacket:
+    return P.StatePacket(seq=501, t_robot_us=987654321, nonce=0xCAFEF00D, echo_seq=77, echo_t_quest_us=123456789012,
+                         mode=4, neck_follow=1, flags=P.S_LEFT_AVAIL | P.S_RIGHT_AVAIL | P.S_SIM, settings_rev=3,
+                         match_bits=3, battery_pct=94, progress=0.5,
+                         joints=[round(0.1 * i - 0.9, 3) for i in range(18)],
+                         ring_L=[0.3, 0.2, -0.18, 0.0, 0.0, 0.0, 1.0], ring_R=[0.3, -0.2, -0.18, 0.0, 0.0, 0.0, 1.0],
+                         op_rest_pos=[0.0, 1.6, 0.0], op_rest_yaw=0.25, drive_v=0.1, drive_w=-0.2, drive_cap=0.22,
+                         sonar_cm=[18, 120, 85, 0xFFFF], lidar_min_cm=42, lidar_min_bearing_deg=35, assist_level=2,
+                         assist_side=1, battery_mode=1, base_x=1.25, base_y=-0.5, base_yaw=0.785, note_id=9,
+                         note="Left hand · matched")
+
+
+def write_fixtures(out: Path = FIXTURE_DIR) -> None:
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    c, s = sample_control(), sample_state()
+    lidar = P.LidarPacket(seq=12, t_us=555, ranges_mm=[(i * 37) % 4000 for i in range(360)])
+    settings = P.SettingsPacket(session=0x1234ABCD, seq=5, nonce=0xCAFEF00D, rev=3,
+                                values={1: 1.0, 2: 90.0, 3: 0.4, 4: 0.6, 5: 2.0, 6: 0.3})
+    frag = P.fragment_jpeg(0, 42, 123456, 0.25, -0.125, bytes(range(40)))[0]
+    blobs = {
+        "control": (P.pack_control(c, KEY), asdict(c)),
+        "state": (P.pack_state(s, KEY), asdict(s)),
+        "lidar": (P.pack_lidar(lidar, KEY), asdict(lidar)),
+        "settings": (P.pack_settings(settings, KEY),
+                     {**asdict(settings), "values": {str(k): v for k, v in settings.values.items()}}),
+        "video": (frag, {"cam": 0, "frag_idx": 0, "frag_count": 1, "frame_id": 42, "t_capture_us": 123456,
+                         "pan": 0.25, "tilt": -0.125, "payload_len": 40}),
+    }
+    for name, (blob, fields) in blobs.items():
+        (out / f"{name}.bin").write_bytes(blob)
+        (out / f"{name}.json").write_text(json.dumps(fields, indent=1, ensure_ascii=False) + "\n")
+    (out / "key.hex").write_text(KEY.hex() + "\n")
