@@ -110,6 +110,8 @@ def _toward(cur: np.ndarray, goal: np.ndarray, step: float) -> np.ndarray:
 
 
 class SimRobot:
+    is_sim = True
+
     def __init__(self, world: SimWorld, rig: Rig, arms=("L", "R"), battery_pct: int | None = 94,
                  battery: Battery = Battery.NORMAL, start=None):
         self.world, self.rig, self.arms = world, rig, tuple(arms)
@@ -123,6 +125,7 @@ class SimRobot:
         self.drive = (0.0, 0.0)
         self.pose = tuple(start if start is not None else world.start)
         self.battery_pct, self.battery = battery_pct, battery
+        self._lidar, self._lidar_t = None, -1.0
 
     def apply(self, t: Targets, dt: float) -> None:
         self.t += dt
@@ -141,7 +144,7 @@ class SimRobot:
         if t.neck is not None:
             self.neck_goal = np.asarray(t.neck, dtype=float)
         if self.neck_goal is not None:
-            self.neck = _toward(self.neck, self.neck_goal, step)
+            self.neck = _toward(self.neck, self.neck_goal, t.neck_speed * dt)
         v, w = t.drive
         sonar = self.world.sonar(self.pose)
         ahead = [sonar[n] for n in (("FL", "FR") if v > 0 else ("BL", "BR"))] if v else []
@@ -158,5 +161,9 @@ class SimRobot:
     def state(self) -> RobotState:
         return RobotState(self.t, {k: v.copy() for k, v in self.q.items()}, dict(self.grip), dict(self.torque),
                           (float(self.neck[0]), float(self.neck[1])), self.drive, self.pose, 35.0,
-                          self.world.sonar(self.pose), self.world.lidar(self.pose, self.rig), self.battery_pct,
-                          self.battery)
+                          self.world.sonar(self.pose), self._scan(), self.battery_pct, self.battery)
+
+    def _scan(self) -> np.ndarray:
+        if self._lidar is None or self.t - self._lidar_t >= 0.1 - 1e-9:  # the C1 turns at 10 Hz
+            self._lidar, self._lidar_t = self.world.lidar(self.pose, self.rig), self.t
+        return self._lidar

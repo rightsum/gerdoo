@@ -1,0 +1,338 @@
+"""teleopd: the robot side of VR teleoperation.
+
+TeleopCore is pure (packets in, packets out, injected time) so it can be tested in simulated time;
+TeleopServer wraps it in an asyncio UDP loop at 100 Hz.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import protocol as P
+from .assist import AssistSetting, drive_assist
+from .backend import RobotBackend, Targets
+from .config import DriveConfig, EngageConfig, GripConfig, NeckConfig, Timing, Workspace
+from .frames import Pose, mat_to_quat
+from .ik import ArmIK
+from .kinematics import FOLD_L, FOLD_R, Rig
+from .mapping import ArmMapper, OperatorFrame, head_to_neck, squeeze_to_grip, sticks_to_drive
+from .modes import ArmCmd, Inputs, Mode, ModeMachine, NeckCmd
+from .test_video import DelayLine, TestPatternCamera
+
+SIDES = ("L", "R")
+DEFAULT_SETTINGS = {1: 1.0, 2: 90.0, 3: 0.40, 4: 0.60, 5: 2.0, 6: 0.30}
+READY_POS = {"L": np.array([0.32, 0.20, 0.12]), "R": np.array([0.32, -0.20, 0.12])}
+READY_DIR = np.array([1.0, 0.0, -0.9]) / np.linalg.norm([1.0, 0.0, -0.9])
+NOTE_SHOW_S = 0.5
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    bind: str = "0.0.0.0"
+    port: int = 47100
+    app_state_port: int = 47110
+    app_video_port: int = 47111
+    arms: tuple = SIDES
+    video_delay_s: float = 0.06
+    tick_s: float = 0.01
+    move_speed: float = 0.8   # rad/s while unfolding / folding
+    neck_speed: float = 4.7   # rad/s (STS3215: 60 deg in 0.222 s)
+
+
+class TeleopCore:
+    def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none"):
+        self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
+        self.engage_cfg, self.timing, self.grip_cfg = EngageConfig(), Timing(), GripConfig()
+        self.nonces = P.NonceBook()
+        self.gate = P.SessionGate(self.nonces)
+        self.machine = ModeMachine(self.engage_cfg, self.timing)
+        self.frame = OperatorFrame()
+        self.mappers = {s: ArmMapper(Workspace()) for s in SIDES}
+        self.iks = {s: ArmIK(rig.arm(s)) for s in SIDES}
+        fold = {"L": FOLD_L, "R": FOLD_R}
+        self.fold_q = fold
+        self.ready_q = {s: self.iks[s].solve(READY_POS[s], READY_DIR, None, fold[s], max_iter=300).q for s in SIDES}
+        self.head_rest = rig.head_rest()
+        self.q_ik = {s: None for s in SIDES}
+        self.hold_q = {s: None for s in SIDES}
+        self.last_target: dict[str, Pose | None] = {s: None for s in SIDES}
+        self.clamped = {s: False for s in SIDES}
+        self.grip_target = {s: self.grip_cfg.open for s in SIDES}
+        self.settings = dict(DEFAULT_SETTINGS)
+        self.settings_rev = 0
+        self.ctrl: P.ControlPacket | None = None
+        self.hello: P.ControlPacket | None = None
+        self.t_ctrl = -1e9
+        self.client_ip: str | None = None
+        self.prev_buttons = 0
+        self.pending_edges = 0
+        self.session_changed = False
+        self.prev_ctrl_pos = {s: None for s in SIDES}
+        self.ctrl_speed = {s: 0.0 for s in SIDES}
+        self.neck_target = (0.0, 0.0)
+        self.drive_cmd = (0.0, 0.0)
+        self.prev_mode = Mode.LIMP
+        self.tick_n = 0
+        self.state_seq = 0
+        self.lidar_seq = 0
+        self.notes: deque = deque()
+        self.note_shown_at: float | None = None
+        self.note_counter = 0
+        self.camera = TestPatternCamera() if video == "test" else None
+        self.video_line = DelayLine(cfg.video_delay_s)
+        self.frame_id = 0
+        self.next_video_t = 0.0
+
+    # ---------- packets in ----------
+    def on_packet(self, data: bytes, addr, now: float) -> None:
+        magic = data[:4]
+        try:
+            if magic == b"GDC1":
+                c = P.unpack_control(data, self.key)
+            elif magic == b"GDP1":
+                self._on_settings(P.unpack_settings(data, self.key), now)
+                return
+            else:
+                return
+        except (P.AuthError, P.FormatError):
+            return
+        self.client_ip = addr[0]
+        verdict = self.gate.accept(c, now)
+        if verdict == "reject":
+            if self.ctrl is None:
+                self.hello = c
+            return
+        if verdict == "new":
+            if self.ctrl is not None:
+                self.session_changed = True
+            for m in self.mappers.values():
+                m.engaged = False
+            self.prev_buttons = c.buttons
+        else:
+            self.pending_edges |= c.buttons & ~self.prev_buttons
+            self.prev_buttons = c.buttons
+        self.ctrl, self.t_ctrl = c, now
+
+    def _on_settings(self, p: P.SettingsPacket, now: float) -> None:
+        if p.session == self.gate.session and self.nonces.valid(p.nonce, now):
+            self.settings.update(p.values)
+            self.settings_rev = p.rev
+
+    # ---------- helpers ----------
+    @staticmethod
+    def _ctrl_pose(c: P.ControlPacket, side: str):
+        return (c.left_pos, c.left_quat) if side == "L" else (c.right_pos, c.right_quat)
+
+    def _match(self, side: str, c: P.ControlPacket, grip) -> bool:
+        p, q = self._ctrl_pose(c, side)
+        cp = self.frame.pose_to_robot_aligned(p, q)
+        ring = grip.tcp - self.head_rest
+        ang = np.degrees(np.arccos(np.clip(cp.R[:, 0] @ grip.approach, -1, 1)))
+        return bool(np.linalg.norm(cp.p - ring) <= self.engage_cfg.tol_m and ang <= self.engage_cfg.tol_deg)
+
+    def _note(self, now: float):
+        if self.notes and self.note_shown_at is not None and now - self.note_shown_at >= NOTE_SHOW_S:
+            self.notes.popleft()
+            self.note_shown_at = None
+        if not self.notes:
+            return 0, ""
+        if self.note_shown_at is None:
+            self.note_shown_at = now
+        return self.notes[0]
+
+    @staticmethod
+    def _lidar_sector(lidar, lo_deg: int, hi_deg: int) -> float | None:
+        if lidar is None:
+            return None
+        idx = [i % 360 for i in range(lo_deg, hi_deg + 1)]
+        vals = [lidar[i] for i in idx if lidar[i] > 0]
+        return min(vals) / 1000.0 if vals else None
+
+    # ---------- the 100 Hz tick ----------
+    def tick(self, now: float) -> list[tuple[bytes, tuple]]:
+        cfg, dt = self.cfg, self.cfg.tick_s
+        self.tick_n += 1
+        rs = self.backend.state()
+        c = self.ctrl
+        link_ok = c is not None and now - self.t_ctrl <= self.timing.link_timeout and not self.session_changed
+        self.session_changed = False
+        focused = bool(c and c.flags & P.F_FOCUSED)
+        tracked = {"L": "L" not in cfg.arms or bool(c and c.flags & P.F_LEFT),
+                   "R": "R" not in cfg.arms or bool(c and c.flags & P.F_RIGHT)}
+        edges, self.pending_edges = self.pending_edges, 0
+        for s in SIDES:
+            if c is not None:
+                pos = np.array(self._ctrl_pose(c, s)[0])
+                prev = self.prev_ctrl_pos[s]
+                self.ctrl_speed[s] = 0.0 if prev is None else float(np.linalg.norm(pos - prev)) / dt
+                self.prev_ctrl_pos[s] = pos
+        grips = {s: self.rig.arm(s).fk(rs.arm_q[s]) for s in SIDES}
+        match = {s: bool(c is not None and s in cfg.arms and self._match(s, c, grips[s])) for s in SIDES}
+        hands_matched = c is not None and all(match[s] for s in cfg.arms)
+        hands_still = all(self.ctrl_speed[s] < self.engage_cfg.still_speed for s in cfg.arms)
+        goal = {Mode.UNFOLDING: self.ready_q, Mode.FOLDING: self.fold_q}.get(self.machine.mode)
+        at_target = goal is not None and all(np.max(np.abs(rs.arm_q[s] - goal[s])) < 0.02 for s in cfg.arms)
+        sticks = c is None or max(abs(c.l_stick[0]), abs(c.l_stick[1]), abs(c.r_stick[0]), abs(c.r_stick[1])) < 0.12
+        o = self.machine.step(Inputs(
+            t=now, link_ok=link_ok, focused=focused, tracked_L=tracked["L"], tracked_R=tracked["R"],
+            x=bool(edges & P.B_X), a=bool(edges & P.B_A), l_click=bool(edges & P.B_LCLICK),
+            r_click=bool(edges & P.B_RCLICK), sticks_centered=sticks, hands_matched=hands_matched,
+            hands_still=hands_still, arms_at_target=at_target, max_servo_temp_c=rs.max_servo_temp_c,
+            battery=rs.battery))
+        if o.recenter and c is not None:
+            self.frame.recenter(c.head_pos, c.head_quat)
+        for n in o.notes:
+            self.note_counter += 1
+            self.notes.append(((n.id << 8) | (self.note_counter & 0xFF), n.text))
+        entering = o.mode != self.prev_mode
+
+        # arms
+        arm_q, torque = {}, {}
+        speed = np.radians(self.settings[2])
+        joint_speed = speed
+        for s in SIDES:
+            arm_q[s], torque[s] = None, False
+            if s not in cfg.arms:
+                continue
+            if o.arm != ArmCmd.HOLD:
+                self.hold_q[s] = None
+            if o.arm == ArmCmd.LIMP:
+                self.q_ik[s] = None
+            elif o.arm == ArmCmd.GOTO_READY:
+                torque[s], arm_q[s], joint_speed = True, self.ready_q[s], cfg.move_speed
+            elif o.arm == ArmCmd.GOTO_FOLD:
+                torque[s], arm_q[s], joint_speed = True, self.fold_q[s], cfg.move_speed
+            elif o.arm == ArmCmd.HOLD:
+                if self.hold_q[s] is None or entering:
+                    self.hold_q[s] = rs.arm_q[s].copy()
+                torque[s], arm_q[s] = True, self.hold_q[s]
+            elif o.arm == ArmCmd.FOLLOW and c is not None:
+                p, q = self._ctrl_pose(c, s)
+                m = self.mappers[s]
+                if not m.engaged or (entering and o.mode == Mode.RAMPING):
+                    g = grips[s]
+                    m.engage(p, q, Pose(g.tcp, g.R), self.settings[1], self.frame.yaw)
+                    self.q_ik[s] = rs.arm_q[s].copy()
+                elif m.scale != self.settings[1] and self.last_target[s] is not None:
+                    m.set_scale(self.settings[1], p, q, self.last_target[s])
+                tgt, self.clamped[s] = m.target(p, q)
+                self.last_target[s] = tgt
+                res = self.iks[s].solve(tgt.p, tgt.R[:, 0], tgt.R[:, 2], self.q_ik[s])
+                self.q_ik[s] = res.q
+                squeeze = c.l_squeeze if s == "L" else c.r_squeeze
+                self.grip_target[s] = squeeze_to_grip(squeeze, self.grip_cfg)
+                torque[s], arm_q[s] = True, res.q
+                joint_speed = max(0.15, o.gain) * speed
+            if o.arm != ArmCmd.FOLLOW:
+                self.mappers[s].engaged = False
+                self.clamped[s] = False
+        self.prev_mode = o.mode
+
+        # neck
+        nc = NeckConfig()
+        if o.neck == NeckCmd.FOLLOW and c is not None:
+            self.neck_target = head_to_neck(c.head_quat, self.frame, self.neck_target, dt, nc)
+        elif o.neck == NeckCmd.FORWARD:
+            step = nc.max_rate * dt
+            self.neck_target = tuple(float(v - np.clip(v, -step, step)) for v in self.neck_target)
+        else:
+            self.neck_target = tuple(rs.neck)
+
+        # drive
+        if o.drive_allowed and c is not None:
+            self.drive_cmd = sticks_to_drive(c.r_stick[1], c.l_stick[0], self.drive_cmd, dt,
+                                             DriveConfig(max_v=self.settings[6]))
+        else:
+            self.drive_cmd = (0.0, 0.0)
+        assist = drive_assist(self.drive_cmd[0], self.drive_cmd[1], rs.sonar_m,
+                              self._lidar_sector(rs.lidar_mm, -30, 30), self._lidar_sector(rs.lidar_mm, 150, 210),
+                              AssistSetting(int(round(self.settings[5]))), self.settings[6])
+
+        self.backend.apply(Targets(arm_q=arm_q, grip=dict(self.grip_target), torque=torque, neck=self.neck_target,
+                                   drive=(assist.v, assist.w), max_joint_speed=joint_speed,
+                                   grip_force_cap=self.settings[3], strength=self.settings[4],
+                                   neck_speed=cfg.neck_speed), dt)
+
+        out: list[tuple[bytes, tuple]] = []
+        if self.client_ip is None:
+            return out
+        if self.tick_n % 2 == 0:
+            out.append((self._state(now, rs, o, match, grips, assist), (self.client_ip, cfg.app_state_port)))
+        if self.tick_n % 20 == 0 and rs.lidar_mm is not None:
+            self.lidar_seq += 1
+            out.append((P.pack_lidar(P.LidarPacket(self.lidar_seq, int(now * 1e6), [int(v) for v in rs.lidar_mm]),
+                                     self.key), (self.client_ip, cfg.app_state_port)))
+        if self.camera is not None:
+            if now >= self.next_video_t:
+                self.next_video_t = now + 0.04
+                self.frame_id += 1
+                self.video_line.push(now, (self.frame_id, now, rs.neck))
+            for fid, t_cap, (pan, tilt) in self.video_line.pop_ready(now):
+                jpeg = self.camera.frame(fid, pan, tilt)
+                for frag in P.fragment_jpeg(0, fid, int(round(t_cap * 1e6)), pan, tilt, jpeg):
+                    out.append((frag, (self.client_ip, cfg.app_video_port)))
+        return out
+
+    def _state(self, now, rs, o, match, grips, assist) -> bytes:
+        self.state_seq += 1
+        g = self.grip_cfg
+        grip01 = {s: float(np.clip((g.open - rs.grip[s]) / (g.open - g.closed), 0, 1)) for s in SIDES}
+        flags = P.S_SIM if getattr(self.backend, "is_sim", False) else 0
+        flags |= (P.S_LEFT_AVAIL if "L" in self.cfg.arms else 0) | (P.S_RIGHT_AVAIL if "R" in self.cfg.arms else 0)
+        flags |= (P.S_X_BLOCKED if o.x_blocked else 0) | (0 if o.drive_allowed else P.S_DRIVE_BLOCKED)
+        flags |= (P.S_CLAMPED_L if self.clamped["L"] else 0) | (P.S_CLAMPED_R if self.clamped["R"] else 0)
+        ring = {s: [*(grips[s].tcp - self.head_rest), *mat_to_quat(grips[s].R)] for s in SIDES}
+        sonar = [0xFFFF if rs.sonar_m.get(n) is None else min(0xFFFE, int(round(rs.sonar_m[n] * 100)))
+                 for n in ("FL", "FR", "BL", "BR")]
+        lid_cm, lid_bearing = 0xFFFF, 0
+        if rs.lidar_mm is not None and np.any(rs.lidar_mm > 0):
+            arr = np.where(rs.lidar_mm > 0, rs.lidar_mm, np.iinfo(np.int32).max)
+            i = int(np.argmin(arr))
+            lid_cm, lid_bearing = int(arr[i] // 10), (i + 180) % 360 - 180
+        note_id, note = self._note(now)
+        echo = self.ctrl or self.hello
+        return P.pack_state(P.StatePacket(
+            seq=self.state_seq, t_robot_us=int(now * 1e6), nonce=self.nonces.issue(now),
+            echo_seq=echo.seq if echo else 0, echo_t_quest_us=echo.t_quest_us if echo else 0, mode=int(o.mode),
+            neck_follow=int(o.neck_follow), flags=flags, settings_rev=self.settings_rev,
+            match_bits=(1 if match["L"] else 0) | (2 if match["R"] else 0),
+            battery_pct=255 if rs.battery_pct is None else int(rs.battery_pct), progress=float(o.progress),
+            joints=[*rs.arm_q["L"], grip01["L"], *rs.arm_q["R"], grip01["R"], rs.neck[0], rs.neck[1]],
+            ring_L=ring["L"], ring_R=ring["R"], op_rest_pos=list(self.frame.rest_pos), op_rest_yaw=self.frame.yaw,
+            drive_v=rs.drive[0], drive_w=rs.drive[1], drive_cap=float(assist.v_cap), sonar_cm=sonar,
+            lidar_min_cm=lid_cm, lidar_min_bearing_deg=lid_bearing, assist_level=int(assist.level),
+            assist_side=assist.side, battery_mode=int(rs.battery), base_x=rs.base_pose[0], base_y=rs.base_pose[1],
+            base_yaw=rs.base_pose[2], note_id=note_id, note=note), self.key)
+
+
+class _Proto(asyncio.DatagramProtocol):
+    def __init__(self, server: "TeleopServer"):
+        self.server = server
+
+    def datagram_received(self, data, addr):
+        self.server.core.on_packet(data, addr, asyncio.get_running_loop().time())
+
+
+class TeleopServer:
+    def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none"):
+        self.cfg = cfg
+        self.core = TeleopCore(cfg, backend, rig, key, video=video)
+        self.port: int | None = None
+
+    async def run(self, stop: asyncio.Event) -> None:
+        loop = asyncio.get_running_loop()
+        transport, _ = await loop.create_datagram_endpoint(lambda: _Proto(self),
+                                                           local_addr=(self.cfg.bind, self.cfg.port))
+        self.port = transport.get_extra_info("sockname")[1]
+        next_t = loop.time()
+        try:
+            while not stop.is_set():
+                for data, addr in self.core.tick(loop.time()):
+                    transport.sendto(data, addr)
+                next_t += self.cfg.tick_s
+                await asyncio.sleep(max(0.0, next_t - loop.time()))
+        finally:
+            transport.close()

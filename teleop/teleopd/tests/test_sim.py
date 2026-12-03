@@ -103,6 +103,15 @@ def test_no_driving_through_walls(world, rig):
     assert -0.425 + 0.13 <= x <= 2.675 - 0.13 and -1.75 < y < 1.75
 
 
+def test_lidar_cached_at_10hz(world, rig):
+    r = SimRobot(world, rig)
+    a = r.state().lidar_mm
+    r.apply(targets(drive=(0.0, 1.0)), 0.05)
+    assert r.state().lidar_mm is a  # same scan until 0.1 s has passed
+    r.apply(targets(drive=(0.0, 1.0)), 0.05)
+    assert r.state().lidar_mm is not a
+
+
 def test_pattern_is_jpeg():
     b = TestPatternCamera().frame(7, 0.1, -0.1)
     assert b[:2] == b"\xff\xd8" and len(b) > 5000

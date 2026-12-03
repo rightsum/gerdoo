@@ -19,6 +19,7 @@ class Targets:
     max_joint_speed: float  # rad/s
     grip_force_cap: float   # 0..1 torque limit of the gripper servo
     strength: float         # 0..1 torque limit of the arm servos
+    neck_speed: float = 4.7  # rad/s
 
 
 @dataclass

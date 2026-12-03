@@ -1,0 +1,222 @@
+import asyncio
+import socket
+
+import numpy as np
+import pytest
+
+from teleopd import protocol as P
+from teleopd.fake_headset import FakeHeadset
+from teleopd.kinematics import Rig
+from teleopd.modes import Mode
+from teleopd.server import ServerConfig, TeleopCore, TeleopServer
+from teleopd.sim_robot import SimRobot, SimWorld
+
+KEY = b"\x42" * 32
+ADDR = ("10.9.9.9", 50000)
+
+
+@pytest.fixture(scope="module")
+def rig():
+    return Rig.load()
+
+
+@pytest.fixture(scope="module")
+def world():
+    return SimWorld.load()
+
+
+class Sim:
+    """Drives a TeleopCore in simulated time with a FakeHeadset that answers every state packet."""
+
+    def __init__(self, rig, world, start=None, video="none", hs=None):
+        self.robot = SimRobot(world, rig, start=start)
+        self.core = TeleopCore(ServerConfig(), self.robot, rig, KEY, video=video)
+        self.hs = hs or FakeHeadset(KEY)
+        self.t = 0.0
+        self.sending = True
+        self.video = []
+        self.lidar = []
+        self.neck_log = {}
+
+    def run(self, seconds: float):
+        for _ in range(int(round(seconds / 0.01))):
+            self.t += 0.01
+            if self.sending:
+                self.core.on_packet(self.hs.control_bytes(int(self.t * 1e6)), ADDR, self.t)
+            self.neck_log[round(self.t, 2)] = self.robot.state().neck[0]
+            for data, (ip, port) in self.core.tick(self.t):
+                assert ip == ADDR[0]
+                if data[:4] == b"GDS1":
+                    self.hs.on_state(data)
+                elif data[:4] == b"GDV1":
+                    self.video.append((self.t, P.parse_fragment(data)))
+                elif data[:4] == b"GDL1":
+                    self.lidar.append(P.unpack_lidar(data, KEY))
+        return self.hs.last
+
+    def press(self, bit, hold_s=0.05):
+        self.hs.hold(bit)
+        self.run(hold_s)
+        self.hs.hold(bit, False)
+        self.run(0.02)
+
+    def engage(self):
+        self.run(0.1)
+        self.press(P.B_X)
+        for _ in range(60):
+            if self.run(0.1).mode == Mode.MATCHING:
+                break
+        assert self.hs.last.mode == Mode.MATCHING
+        self.hs.place_on_rings()
+        self.run(0.2)
+        self.hs.place_on_rings()  # the rings settle while the arms finish holding
+        self.run(1.2)
+        assert self.hs.last.mode == Mode.RAMPING, self.hs.last.mode
+        self.run(3.1)
+        assert self.hs.last.mode == Mode.FOLLOWING
+
+
+def test_hello_gets_state_without_motion(rig, world):
+    s = Sim(rig, world)
+    q0 = s.robot.state().arm_q["R"].copy()
+    st = s.run(0.5)
+    assert st is not None and st.mode == Mode.LIMP and st.nonce != 0
+    assert np.allclose(s.robot.state().arm_q["R"], q0)
+    assert st.flags & P.S_SIM
+
+
+def test_unauthenticated_gets_nothing(rig, world):
+    s = Sim(rig, world, hs=FakeHeadset(b"\x01" * 32))
+    for i in range(20):
+        s.core.on_packet(s.hs.control_bytes(i), ADDR, i * 0.01)
+        assert s.core.tick(i * 0.01) == []
+
+
+def test_neck_follows_after_a(rig, world):
+    s = Sim(rig, world)
+    s.run(0.2)
+    s.hs.look(20)
+    s.run(0.3)
+    assert abs(s.robot.state().neck[0]) < 1e-6  # neck-follow is off at connect
+    s.press(P.B_A)
+    s.run(0.5)
+    assert s.robot.state().neck[0] == pytest.approx(np.radians(20), abs=0.01)
+
+
+def test_full_engage_and_follow(rig, world):
+    s = Sim(rig, world)
+    s.engage()
+    before = rig.arm("R").fk(s.robot.state().arm_q["R"]).tcp
+    s.hs.move("R", [0, 0, -0.05])  # 5 cm along Godot -Z = forward
+    s.run(1.0)
+    after = rig.arm("R").fk(s.robot.state().arm_q["R"]).tcp
+    assert after - before == pytest.approx([0.05, 0.0, 0.0], abs=0.006)
+
+
+def test_squeeze_closes_gripper(rig, world):
+    s = Sim(rig, world)
+    s.engage()
+    s.hs.c.r_squeeze = 1.0
+    s.run(1.0)
+    assert s.robot.state().grip["R"] == pytest.approx(0.6, abs=0.01)
+    assert s.hs.last.joints[15] == pytest.approx(1.0, abs=0.01)
+
+
+def test_silence_holds(rig, world):
+    s = Sim(rig, world)
+    s.engage()
+    s.sending = False
+    s.run(0.25)
+    assert s.core.machine.mode == Mode.HOLD
+
+
+def test_new_session_mid_follow_holds(rig, world):
+    s = Sim(rig, world)
+    s.engage()
+    nonce = s.hs.c.nonce
+    s.hs = FakeHeadset(KEY, session=0x5E55)
+    s.hs.c.nonce = nonce
+    s.run(0.1)
+    assert s.hs.last.mode == Mode.HOLD
+
+
+def test_out_of_order_packet_ignored(rig, world):
+    s = Sim(rig, world)
+    s.run(0.2)
+    s.hs.c.buttons = P.B_X
+    old = s.hs.control_bytes(1)  # an X press that arrives late
+    s.hs.c.buttons = 0
+    s.run(0.2)
+    s.core.on_packet(old, ADDR, s.t)  # stale seq: refused, so no button edges from it
+    assert s.core.pending_edges == 0
+
+
+def test_drive_assist_end_to_end(rig, world):
+    s = Sim(rig, world, start=(2.05, 0.0, -np.pi / 2))  # facing the crate's side, sonar 0.705 m from its face
+    s.hs.c.r_stick = [0.0, 1.0]
+    levels = []
+    for _ in range(80):
+        levels.append(s.run(0.1).assist_level)
+    assert 2 in levels and levels[-1] == 3
+    y = s.robot.state().base_pose[1]
+    assert y - (-0.825) - 0.12 <= 0.155 + 0.01  # stopped at the 15 cm line (sonar 0.12 m ahead of the centre)
+
+
+def test_video_tags_capture_angles(rig, world):
+    s = Sim(rig, world, video="test")
+    s.run(0.2)
+    s.press(P.B_A)
+    s.hs.look(40)
+    s.run(1.0)
+    pans = s.neck_log
+    checked = 0
+    for t_rx, f in s.video:
+        t_cap = round(f.t_capture_us / 1e6, 2)
+        if t_cap in pans and f.frag_idx == 0:
+            assert f.pan == pytest.approx(pans[t_cap], abs=1e-6)
+            assert t_rx - t_cap >= 0.06 - 1e-6
+            checked += 1
+    assert checked >= 10
+
+
+def test_settings_applied_and_echoed(rig, world):
+    s = Sim(rig, world)
+    s.run(0.2)
+    p = P.SettingsPacket(session=s.hs.c.session, seq=1, nonce=s.hs.c.nonce, rev=7, values={1: 0.5, 5: 1.0})
+    s.core.on_packet(P.pack_settings(p, KEY), ADDR, s.t)
+    st = s.run(0.1)
+    assert st.settings_rev == 7 and s.core.settings[1] == 0.5
+
+
+@pytest.mark.slow
+def test_real_udp_roundtrip(rig, world):
+    async def main():
+        app = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        app.bind(("127.0.0.1", 0))
+        app.setblocking(False)
+        cfg = ServerConfig(bind="127.0.0.1", port=0, app_state_port=app.getsockname()[1])
+        server = TeleopServer(cfg, SimRobot(world, rig), rig, KEY)
+        stop = asyncio.Event()
+        task = asyncio.create_task(server.run(stop))
+        while server.port is None:
+            await asyncio.sleep(0.01)
+        hs = FakeHeadset(KEY)
+        loop = asyncio.get_running_loop()
+        got = None
+        for i in range(50):
+            app.sendto(hs.control_bytes(i), ("127.0.0.1", server.port))
+            await asyncio.sleep(0.02)
+            try:
+                while True:
+                    data = app.recv(4096)
+                    if data[:4] == b"GDS1":
+                        got = hs.on_state(data)
+            except BlockingIOError:
+                pass
+        stop.set()
+        await task
+        app.close()
+        return got
+
+    st = asyncio.run(main())
+    assert st is not None and st.mode == Mode.LIMP and st.echo_seq > 0
