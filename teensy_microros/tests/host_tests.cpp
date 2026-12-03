@@ -6,6 +6,7 @@
 #include "check.h"
 #include "rt/cobs.h"
 #include "rt/crc16.h"
+#include "rt/safety.h"
 
 static std::vector<uint8_t> file_bytes(const char *path) {
   std::ifstream f(path, std::ios::binary);
@@ -66,6 +67,47 @@ TEST(python_frame_fixture) {
   size_t n = frame_unwrap(frame.data(), frame.size() - 1, back);
   CHECK_EQ(n, want.size());
   CHECK(memcmp(back, want.data(), n) == 0);
+}
+
+TEST(clamp_inside_and_outside) {
+  JointLimit lim{true, 1000, 3000};
+  CHECK_EQ(clamp_goal(2500, lim, 2480, 60), 2500);
+  CHECK_EQ(clamp_goal(3500, lim, 2990, 60), 3000);   // range first
+  CHECK_EQ(clamp_goal(500, lim, 2000, 60), 1940);    // then at most 60 steps from present
+  CHECK_EQ(clamp_goal(2100, lim, 2000, 60), 2060);
+}
+
+TEST(unknown_limit_holds) {
+  JointLimit lim{false, 0, 4095};
+  CHECK_EQ(clamp_goal(3000, lim, 1234, 60), 1234);
+}
+
+TEST(step_limit_across_the_seam) {
+  JointLimit lim{false, 0, 0};
+  JointLimit any{true, 0, 4095};
+  CHECK_EQ(clamp_goal(5, any, 4090, 60), 5);        // 11 steps forward over the seam, not 4085 back
+  CHECK_EQ(clamp_goal(100, any, 4086, 60), 50);     // 110 forward, limited to 60: 4086 + 60 = 4146 -> 50
+  (void)lim;
+}
+
+TEST(seam_conversion) {
+  int32_t out = 0;
+  CHECK(display_to_multiturn(4090, 5, &out));
+  CHECK_EQ(out, 4101);
+  CHECK(display_to_multiturn(-10, 100, &out));
+  CHECK_EQ(out, 100);
+  CHECK(display_to_multiturn(10000, 1904, &out));   // 10000 is display 1808: +96
+  CHECK_EQ(out, 10096);
+}
+
+TEST(watchdog_holds_after_200ms) {
+  Watchdog w;
+  CHECK(w.holding(0));          // nothing received yet: hold
+  w.frame(0);
+  CHECK(!w.holding(199));
+  CHECK(w.holding(201));
+  w.frame(300);
+  CHECK(!w.holding(300));
 }
 
 int main() { return run_all_tests(); }
