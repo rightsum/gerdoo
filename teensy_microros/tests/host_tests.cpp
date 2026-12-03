@@ -7,6 +7,7 @@
 #include "rt/cobs.h"
 #include "rt/crc16.h"
 #include "rt/safety.h"
+#include "rt/sts.h"
 
 static std::vector<uint8_t> file_bytes(const char *path) {
   std::ifstream f(path, std::ios::binary);
@@ -108,6 +109,54 @@ TEST(watchdog_holds_after_200ms) {
   CHECK(w.holding(201));
   w.frame(300);
   CHECK(!w.holding(300));
+}
+
+TEST(signed15_codec) {
+  CHECK_EQ(enc15(2048), 0x0800);
+  CHECK_EQ(enc15(-100), 0x8064);
+  CHECK_EQ(dec15(enc15(-30719)), -30719);
+  CHECK_EQ(dec15(0x7FFF), 32767);
+}
+
+TEST(sync_write_two_servos) {
+  const uint8_t ids[2] = {1, 2};
+  const int32_t goals[2] = {2048, -100};
+  const uint16_t speeds[2] = {1000, 500};
+  uint8_t out[64];
+  size_t n = sync_write_goals(ids, goals, speeds, 2, 50, out);
+  const uint8_t want[] = {0xFF, 0xFF, 0xFE, 0x14, 0x83, 0x29, 0x07,
+                          0x01, 0x32, 0x00, 0x08, 0x00, 0x00, 0xE8, 0x03,
+                          0x02, 0x32, 0x64, 0x80, 0x00, 0x00, 0xF4, 0x01, 0x07};
+  CHECK_EQ(n, sizeof(want));
+  CHECK(memcmp(out, want, sizeof(want)) == 0);
+}
+
+TEST(sync_read_request_packet) {
+  const uint8_t ids[2] = {1, 2};
+  uint8_t out[16];
+  size_t n = sync_read_request(ids, 2, 56, 8, out);
+  const uint8_t want[] = {0xFF, 0xFF, 0xFE, 0x06, 0x82, 0x38, 0x08, 0x01, 0x02, 0x36};
+  CHECK_EQ(n, sizeof(want));
+  CHECK(memcmp(out, want, sizeof(want)) == 0);
+}
+
+TEST(parse_status_block) {
+  const uint8_t reply[] = {0xFF, 0xFF, 0x01, 0x0A, 0x00, 0x34, 0x08, 0x00, 0x00, 0x2C, 0x05, 0x78, 0x28, 0xE7};
+  ServoStatus st{};
+  CHECK(parse_present_block(reply, sizeof(reply), 1, &st));
+  CHECK(st.ok);
+  CHECK_EQ(st.pos_abs, 2100);
+  CHECK_EQ(st.load_pct, -30);
+  CHECK_EQ(st.volt_dv, 120);
+  CHECK_EQ(st.temp_c, 40);
+  ServoStatus missing{};
+  CHECK(!parse_present_block(reply, sizeof(reply), 2, &missing));   // servo 2 did not answer
+  CHECK(!missing.ok);
+  uint8_t bad[sizeof(reply)];
+  memcpy(bad, reply, sizeof(reply));
+  bad[13] ^= 1;
+  ServoStatus st2{};
+  CHECK(!parse_present_block(bad, sizeof(bad), 1, &st2));
 }
 
 int main() { return run_all_tests(); }
