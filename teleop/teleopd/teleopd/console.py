@@ -49,7 +49,7 @@ class Console:
 
     def __init__(self, port: str, baud: int = 115200):
         import serial
-        self.s = serial.Serial(port, baud, timeout=0.05)
+        self.s = serial.Serial(port, baud, timeout=0.05, exclusive=True)
 
     def command(self, line: str, prefix: str, timeout: float = 3.0) -> list[str]:
         self.s.reset_input_buffer()

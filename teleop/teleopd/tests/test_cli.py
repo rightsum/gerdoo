@@ -65,7 +65,7 @@ def test_cal_arm_from_a_state_line(tmp_path):
             "min=1100,800,900,1000,500,1200,1000,1600 max=2996,3296,3196,3096,3596,2896,3096,2496 mt=1,1,1,1,1,1,1,1")
     p = tmp_path / "cal.json"
     r = subprocess.run([sys.executable, "-m", "teleopd", "cal-arm", "--side", "L", "--signs", "+,+,+,+,+,+,+,+",
-                        "--state-line", line, "--file", str(p)], capture_output=True, text=True)
+                        "--state-line", line, "--file", str(p), "--accept-mismatch"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "L_j1" in r.stdout and Calibration.load(p).has("L_gripper")
 
@@ -89,3 +89,44 @@ def test_lidar_flags_build_a_listener():
     finally:
         li.close()
     assert build_lidar(argparse.Namespace(lidar_port=-1, lidar_offset=0.0)) is None
+
+
+MISMATCH_LINE = ("ARM L STATE torque=0 speed=400 strength=300 pos=2048,2048,2048,2048,2048,2048,2048,2048 "
+                 "load=0,0,0,0,0,0,0,0 temp=30,30,30,30,30,30,30,30 seam=0,0,0,0,0,0,0,0 "
+                 "min=1100,800,900,1000,500,1200,1000,1600 max=2996,3296,3196,3096,3596,2896,3096,2496 "
+                 "mt=1,1,1,1,1,1,1,1")
+
+
+def test_cal_arm_refuses_to_write_a_mismatch(tmp_path):
+    """Phase 3 review I1: a calibration that failed its own span check is not written (joint_cal.json is live)."""
+    p = tmp_path / "cal.json"
+    r = subprocess.run([sys.executable, "-m", "teleopd", "cal-arm", "--side", "L", "--signs", "+,+,+,+,+,+,+,+",
+                        "--state-line", MISMATCH_LINE, "--file", str(p)], capture_output=True, text=True)
+    assert r.returncode != 0 and "MISMATCH" in r.stdout and "--accept-mismatch" in r.stderr
+    assert not p.exists()
+
+
+def test_cli_rejects_a_zero_speed_cap():
+    """Phase 3 review I7: --speed-cap 0 used to mean "no cap"."""
+    r = subprocess.run([sys.executable, "-m", "teleopd", "serve", "--robot", "--teensy", "/nonexistent",
+                        "--speed-cap", "0"], capture_output=True, text=True, timeout=20)
+    assert r.returncode == 2 and "--speed-cap" in r.stderr
+
+
+def test_serial_ports_are_opened_exclusively(monkeypatch):
+    """Phase 3 review I4: a second process (watch next to serve) must not share the realtime or console port."""
+    import types
+
+    from teleopd.console import Console
+    from teleopd.real_robot import SerialTransport
+    seen = []
+
+    class FakeSerial:
+        def __init__(self, *a, **kw):
+            seen.append(kw)
+            self.in_waiting = 0
+
+    monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=FakeSerial))
+    SerialTransport("/dev/x").read()
+    Console("/dev/y")
+    assert len(seen) == 2 and all(kw.get("exclusive") is True for kw in seen)

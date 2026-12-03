@@ -115,3 +115,41 @@ def test_wrist_frames_capped_at_15fps():
 def test_unplugged_wrist_does_not_stop_head_video():
     out = run_core_wrists({1: Unplugged(), 2: Unplugged()}, [(0.05, b"\xff\xd8head\xff\xd9")], seconds=0.3)
     assert [f.cam for f in out] == [0]
+
+
+class FlakyCap:
+    """A cv2.VideoCapture stand-in: fails `fail` times, then returns frames."""
+
+    def __init__(self, fail: int):
+        self.fail, self.released = fail, False
+
+    def isOpened(self):
+        return True
+
+    def read(self):
+        import numpy as np
+        if self.fail > 0:
+            self.fail -= 1
+            return False, None
+        return True, np.frombuffer(b"\xff\xd8jpeg\xff\xd9", dtype=np.uint8)
+
+    def release(self):
+        self.released = True
+
+
+def test_unplugged_camera_backs_off_and_reopens():
+    """Phase 3 review I6: a failing read sleeps (no hot loop) and, after 30 in a row, the device is reopened."""
+    from teleopd.camera import V4L2MjpegSource
+    caps = [FlakyCap(1000), FlakyCap(0)]
+    opened, sleeps = [], []
+
+    def opener():
+        opened.append(1)
+        return caps[len(opened) - 1]
+
+    src = V4L2MjpegSource("/dev/video-x", opener=opener, sleep=sleeps.append, start=False)
+    for _ in range(40):
+        src.step()
+    assert len(opened) == 2 and caps[0].released
+    assert sleeps.count(0.05) >= 30 and 1.0 in sleeps
+    assert src.read() is not None

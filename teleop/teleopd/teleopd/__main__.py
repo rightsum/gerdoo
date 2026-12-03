@@ -71,6 +71,9 @@ def build_lidar(a):
 
 
 def _serve_robot(a) -> int:
+    if a.speed_cap is not None and a.speed_cap <= 0:
+        print("teleopd: --speed-cap must be > 0 deg/s", file=sys.stderr)
+        return 2
     from .calibration import Calibration
     from .kinematics import Rig
     from .real_robot import RealRobot, SerialTransport
@@ -81,7 +84,7 @@ def _serve_robot(a) -> int:
     robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=arms, neck=True, drive=a.drive)
     if not robot.wait_ready(a.ready_timeout):   # the core reads the Teensy's torque state to pick HOLD or LIMP
         print(f"teleopd: no STATE from the Teensy on {a.teensy} within {a.ready_timeout:g} s "
-              "(is it flashed with the realtime firmware and on the -if04 port?)", file=sys.stderr)
+              "(realtime firmware flashed? the -if04 port? another teleopd or watch using it?)", file=sys.stderr)
         return 2
     cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms or ("R",), video_delay_s=0.0,
                        max_joint_speed_cap_dps=a.speed_cap)
@@ -158,12 +161,17 @@ def _cal_arm(a) -> int:
         print(f"teleopd: {e}", file=sys.stderr)
         return 2
     print("\n".join(report))
+    if any("MISMATCH" in r for r in report) and not a.accept_mismatch:
+        print("teleopd: not written: a joint's span does not match the URDF (wrong end stop, or the hand did not "
+              "reach it). Recalibrate that joint, or pass --accept-mismatch if you checked it.", file=sys.stderr)
+        return 3
     path = Path(a.file) if a.file else CAL_PATH
     cal = Calibration.load(path)
     for c in cals:
         cal.joints[c.joint] = c
     cal.save(path)
-    print(f"written to {path}" + ("" if all("OK" in r for r in report) else "  (check the MISMATCH joints first)"))
+    print(f"written to {path}. Signs are not checked here: with the arm resting folded, each joint's 'now' should "
+          "be near 'folded'; then confirm every joint with `watch` before any motion.")
     return 0
 
 
@@ -244,6 +252,7 @@ def main(argv=None) -> int:
     c.add_argument("--file", default=None)
     c.set_defaults(fn=_cal_set)
     ca = sub.add_parser("cal-arm")
+    ca.add_argument("--accept-mismatch", action="store_true", help="write even if a span check fails")
     ca.add_argument("--side", choices=("L", "R"), required=True)
     ca.add_argument("--signs", required=True, help="8 of + or -, comma-separated: joints 1-7, then the gripper")
     ca.add_argument("--state-line", default=None)

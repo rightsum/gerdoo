@@ -67,35 +67,63 @@ def release_from_panel(base: str = "http://127.0.0.1:8080") -> None:
 
 
 class V4L2MjpegSource:
-    """OpenCV on V4L2 with CONVERT_RGB off: each grab is the camera's JPEG as bytes. A thread keeps the newest."""
+    """OpenCV on V4L2 with CONVERT_RGB off: each grab is the camera's JPEG as bytes. A thread keeps the newest.
+    A failed read sleeps 50 ms (never a hot loop); after 30 in a row (unplugged?) the device is reopened every 1 s."""
 
-    def __init__(self, device: str, size=(1280, 720), fps: int = 30):
-        import cv2  # on the Jetson only
+    FAIL_SLEEP_S, REOPEN_AFTER, REOPEN_SLEEP_S = 0.05, 30, 1.0
 
-        self.cv2 = cv2
-        self.cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
-        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
-        self.cap.set(cv2.CAP_PROP_FPS, fps)
-        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        self.cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
+    def __init__(self, device: str, size=(1280, 720), fps: int = 30, opener=None, sleep=time.sleep,
+                 start: bool = True):
+        self.device, self.size, self.fps = device, size, fps
+        self.opener = opener or self._open_cv2
+        self.sleep = sleep
         self.box = LatestFrame()
-        self.running = self.cap.isOpened()
+        self.cap = self.opener()
+        self.fails = 0
+        self.running = True
         self.thread = threading.Thread(target=self._loop, daemon=True)
-        if self.running:
+        if start:
             self.thread.start()
+
+    def _open_cv2(self):
+        import cv2  # on the Jetson only
+        cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.size[0])
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.size[1])
+        cap.set(cv2.CAP_PROP_FPS, self.fps)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
+        return cap
+
+    def step(self) -> None:
+        """One grab (the thread's loop body)."""
+        if self.cap is None or not self.cap.isOpened() or self.fails >= self.REOPEN_AFTER:
+            if self.cap is not None:
+                self.cap.release()
+            self.sleep(self.REOPEN_SLEEP_S)
+            try:
+                self.cap = self.opener()
+            except Exception:
+                self.cap = None
+            self.fails = 0
+            return
+        ok, buf = self.cap.read()
+        if ok and buf is not None and buf.size > 2:
+            self.fails = 0
+            self.box.put(time.monotonic(), buf.tobytes())
+        else:
+            self.fails += 1
+            self.sleep(self.FAIL_SLEEP_S)
 
     def _loop(self) -> None:
         while self.running:
-            ok, buf = self.cap.read()
-            t = time.monotonic()
-            if ok and buf is not None and buf.size > 2:
-                self.box.put(t, buf.tobytes())
+            self.step()
 
     def read(self, now: float | None = None) -> tuple[float, bytes] | None:
         return self.box.take()
 
     def close(self) -> None:
         self.running = False
-        self.cap.release()
+        if self.cap is not None:
+            self.cap.release()

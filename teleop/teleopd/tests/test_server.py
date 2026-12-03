@@ -394,3 +394,13 @@ def test_neck_hold_while_head_untracked_is_latched(rig, world):
     s.robot.neck = s.robot.neck + 0.05
     s.run(0.2)
     assert b.last_targets.neck == first
+
+
+def test_zero_speed_cap_is_a_cap_not_none(rig, world):
+    """Phase 3 review I7: a cap of 0 must not mean "no cap"."""
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(max_joint_speed_cap_dps=0.0), s.robot, rig, KEY)
+    b = LinkyBackend(s.robot)
+    s.core.backend = b
+    s.run(0.2)
+    assert b.last_targets.max_joint_speed <= 1e-9

@@ -216,7 +216,7 @@ class TeleopCore:
 
         # arms
         arm_q, torque = {}, {}
-        cap = np.radians(cfg.max_joint_speed_cap_dps) if cfg.max_joint_speed_cap_dps else np.inf
+        cap = np.radians(cfg.max_joint_speed_cap_dps) if cfg.max_joint_speed_cap_dps is not None else np.inf
         speed = min(np.radians(self.settings[2]), cap)
         move_speed = min(cfg.move_speed, cap)
         joint_speed = speed

@@ -97,10 +97,17 @@ Right arm first; someone stands by the robot's touchscreen / console, ready to `
    joint from end stop to end stop; the middle then reads 2048 and the limits are stored on the Teensy).
 2. Signs: for each joint, move it by hand toward the URDF's positive direction (the simulator's slider shows which
    way that is) and note whether the reading (`ARM R STATE`) goes up (+) or down (−).
-3. `~/teleop/teleopd/.venv/bin/python -m teleopd cal-arm --side R --signs +,-,+,+,-,+,+,+ --console /dev/serial/by-id/...-if00`
-   prints every joint's span against the URDF. Fix any `MISMATCH` (wrong end stop, wrong sign) before going on.
-4. `teleopd watch --teensy /dev/serial/by-id/...-if04` with torque off: move the arm by hand and check the angles and
-   the gripper tip against the twin in the headset (or the simulator).
+3. Fold the arm by hand into its resting fold, then
+   `~/teleop/teleopd/.venv/bin/python -m teleopd cal-arm --side R --signs +,-,+,+,-,+,+,+ --console /dev/serial/by-id/...-if00`.
+   It refuses a joint that did not answer, one the panel's Calibrate never ran on, or a range not centred on 2048,
+   and it does not write the file while any joint's span reads `MISMATCH` (wrong end stop, or the hand did not reach
+   it): recalibrate that joint, or pass `--accept-mismatch` once you have checked it. The span check cannot see a
+   wrong sign: each joint's `now` should be near its `folded` angle; one far off, often with the opposite sign, has
+   its sign wrong.
+4. Stop teleopd first (`systemctl --user stop teleopd`: the realtime port opens for one program at a time), then
+   `~/teleop/teleopd/.venv/bin/python -m teleopd watch --teensy /dev/serial/by-id/...-if04`. Move each joint by hand
+   toward its URDF-positive direction: its angle must go up. A line ending in `[torque on: ...]` means the Teensy is
+   holding that arm (from an earlier session): `RT STOP` then `RT RESUME` on the console lets it go limp.
 5. `TELEOP_ARMS=right systemctl --user restart teleopd` (or `serve --robot --arms-robot right`). The joint speed is
    capped at 45°/s (`--speed-cap`), strength 60 %, grip force 40 %. The first pill in the headset says **Robot**.
 6. X, rings, hold still, slow ramp: the arm follows. Left stick press holds everything; `RT STOP` on the console

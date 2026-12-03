@@ -52,7 +52,7 @@ func _ready() -> void:
 		row.add_child(name)
 		row.add_child(bar)
 		row.add_child(pct)
-		_wrist[cam] = {"holder": holder, "mat": mat, "meter": meter, "bar": bar, "pct": pct}
+		_wrist[cam] = {"holder": holder, "mat": mat, "meter": meter, "bar": bar, "pct": pct, "frame_ms": -1000000}
 	_stepper = HudPanel.new(1.3, 0.16)
 	_stepper.transform = HudPanel.placement(0.0, 29.0)
 	add_child(_stepper)
@@ -67,12 +67,24 @@ func _ready() -> void:
 	v.add_child(row)
 
 
-func set_wrist(cam: int, tex: Texture2D) -> void:
+func set_wrist(cam: int, tex: Texture2D, now_ms: int = -1) -> void:
 	if _wrist.has(cam):
 		_wrist[cam].mat.set_shader_parameter("tex", tex)
+		_wrist[cam].frame_ms = now_ms if now_ms >= 0 else Time.get_ticks_msec()
+
+
+## The head patch's stale rule for the wrist views: dimmed when the newest frame is older than 0.3 s.
+func update_dim(now_ms: int) -> void:
+	for cam in _wrist:
+		_wrist[cam].mat.set_shader_parameter("dim", HeadPatch.dim_for_age((now_ms - _wrist[cam].frame_ms) / 1000.0))
+
+
+func wrist_dim(cam: int) -> float:
+	return float(_wrist[cam].mat.get_shader_parameter("dim"))
 
 
 func _process(_delta: float) -> void:
+	update_dim(Time.get_ticks_msec())
 	var s: Dictionary = link.last_state if link else {}
 	var mode: int = s.get("mode", 0)
 	var arms_on := mode in [1, 2, 3, 4, 6]

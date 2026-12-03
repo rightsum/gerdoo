@@ -136,7 +136,8 @@ def test_wait_ready_then_core_starts_in_hold():
     from teleopd.kinematics import Rig
     from teleopd.modes import Mode
     from teleopd.server import ServerConfig, TeleopCore
-    arm_cal = [JointCal(i, f"R_j{i}", 2048, 1, 100, 4000) for i in range(1, 8)] + [JointCal(8, "R_gripper", 2048, 1, 100, 4000)]
+    arm_cal = ([JointCal(i, f"R_j{i}", 2048, 1, 100, 4000) for i in range(1, 8)]
+               + [JointCal(8, "R_gripper", 2048, 1, 100, 4000)])
     clock = Clock()
     fake = FakeTeensy(torque={"R": True}, arm_limits={i: (100, 4000) for i in range(1, 9)})
     robot = RealRobot(fake, Calibration(arm_cal + NECK_CAL), arms=("R",), clock=clock)

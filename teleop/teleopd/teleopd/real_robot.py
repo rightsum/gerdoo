@@ -40,7 +40,7 @@ class SerialTransport:
             return False
         try:
             import serial
-            self.s = serial.Serial(self.port, self.baud, timeout=0, write_timeout=0)
+            self.s = serial.Serial(self.port, self.baud, timeout=0, write_timeout=0, exclusive=True)
         except Exception:
             self._next_try = time.monotonic() + 0.5
             self.s = None

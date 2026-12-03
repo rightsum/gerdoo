@@ -34,3 +34,22 @@ def test_watch_prints_angles_and_never_torques():
     assert "L  uncalibrated" in "\n".join(lines)
     assert not any(f & (TP.TF_TORQUE_R | TP.TF_TORQUE_L | TP.TF_NECK | TP.TF_DRIVE) for f in flags)
     assert not fake.flags & (TP.SF_TORQUE_R | TP.SF_TORQUE_L | TP.SF_NECK_TORQUE)
+
+
+def test_watch_keeps_a_held_arm_and_says_so():
+    """Phase 3 review Critical 1 (fixed by the phase 2 fix pass): watch never drops an arm the Teensy holds, and its
+    line says the arm is held (it cannot be moved by hand then)."""
+    rig = Rig.load()
+    cal = Calibration([JointCal(i, f"R_j{i}", 2048, 1, 100, 4000) for i in range(1, 8)]
+                      + [JointCal(8, "R_gripper", 2048, 1, 100, 4000)])
+    fake = FakeTeensy(torque={"R": True})
+    clock = Clock()
+    robot = RealRobot(fake, cal, arms=(), neck=False, clock=clock)
+
+    def advance(dt):
+        fake.advance(dt)
+        clock.t += dt
+
+    lines = watch_lines(robot, rig, ticks=60, dt=0.01, every=20, advance=advance)
+    assert fake.flags & TP.SF_TORQUE_R
+    assert "torque on" in [line for line in lines if line.startswith("R ")][-1]

@@ -1,5 +1,6 @@
 import math
 
+import numpy as np
 import pytest
 
 from teleopd.calibration import JOINT_FOR_ID, STEPS_PER_RAD, Calibration, JointCal
@@ -90,3 +91,43 @@ def test_arm_calibration_refuses_uncalibrated_and_bad_signs():
         arm_calibration(s, rig, [1] * 8)
     with pytest.raises(ValueError):
         arm_calibration(synthetic_state(rig), rig, [1] * 7)
+
+
+def test_arm_calibration_refuses_an_unanswered_joint():
+    """Phase 3 review I2: pos=-1 (no reply) is refused, never half-calibrated."""
+    rig = Rig.load()
+    st = synthetic_state(rig)
+    st.pos[3] = -1
+    with pytest.raises(ValueError, match="did not answer"):
+        arm_calibration(st, rig, [1] * 8)
+
+
+def test_arm_calibration_refuses_a_single_turn_joint():
+    """Phase 3 review I2: mt=0 means the panel's Calibrate never ran on that joint."""
+    rig = Rig.load()
+    st = synthetic_state(rig)
+    st.mt[2] = 0
+    with pytest.raises(ValueError, match="Calibrate"):
+        arm_calibration(st, rig, [1] * 8)
+
+
+def test_arm_calibration_refuses_an_off_centre_range():
+    """Phase 3 review I2: the model needs the range centred on 2048; a shifted one would be wrong by the shift."""
+    rig = Rig.load()
+    st = synthetic_state(rig)
+    st.min[2] += 300
+    st.max[2] += 300
+    with pytest.raises(ValueError, match="not centred"):
+        arm_calibration(st, rig, [1] * 8)
+
+
+def test_report_shows_each_joint_now_and_folded():
+    """Phase 3 review I3: the span check cannot see a sign; the report shows each joint's angle now (under the new
+    calibration) beside the fold pose, so an arm resting folded shows a wrong sign before any motion."""
+    from teleopd.kinematics import FOLD_R
+    rig = Rig.load()
+    st = synthetic_state(rig)
+    cals, report = arm_calibration(st, rig, [1] * 8)
+    j2 = rig.by_name["R_j2"]
+    mid_deg = np.degrees((j2.lower + j2.upper) / 2)
+    assert f"now {mid_deg:+.0f}°" in report[1] and f"folded {np.degrees(FOLD_R[1]):+.0f}°" in report[1]

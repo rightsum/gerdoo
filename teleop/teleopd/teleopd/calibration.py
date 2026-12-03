@@ -77,6 +77,7 @@ class Calibration:
 
 MARGIN = 30  # the firmware keeps stored limits this many steps inside the recorded end stops (log 028)
 SPAN_TOLERANCE = 0.1  # rad
+CENTRE_TOLERANCE = 3  # steps: the panel's Calibrate centres each range on display 2048
 
 
 def arm_calibration(state, rig, signs: list[int]) -> tuple[list[JointCal], list[str]]:
@@ -87,18 +88,30 @@ def arm_calibration(state, rig, signs: list[int]) -> tuple[list[JointCal], list[
     side = state.side
     first = 1 if side == "R" else 11
     names = [f"{side}_j{k}" for k in range(1, 8)] + [f"{side}_gripper"]
+    from .kinematics import FOLD_L, FOLD_R
+    fold = FOLD_R if side == "R" else FOLD_L
     cals, report = [], []
     for i, name in enumerate(names):
         lo, hi = state.min[i], state.max[i]
         if (lo, hi) == (0, 4095) or lo >= hi:
             raise ValueError(f"{name} is not calibrated (run the panel's Calibrate first)")
+        if state.pos[i] < 0:
+            raise ValueError(f"{name} did not answer (check its cable, then read ARM {side} STATE again)")
+        if state.mt[i] != 1:
+            raise ValueError(f"{name} is single-turn: the panel's Calibrate never ran on it")
+        if abs((lo + hi) / 2 - 2048) > CENTRE_TOLERANCE:
+            raise ValueError(f"{name} range {lo}..{hi} is not centred on 2048 (run the panel's Calibrate again; "
+                             "or set this joint with cal-set)")
         j = rig.by_name[name]
         mid = (j.lower + j.upper) / 2
         center = round(2048 - signs[i] * mid * STEPS_PER_RAD)
-        cals.append(JointCal(first + i, name, center, signs[i], lo, hi))
+        c = JointCal(first + i, name, center, signs[i], lo, hi)
+        cals.append(c)
         measured = (hi - lo + 2 * MARGIN) / STEPS_PER_RAD
         diff = measured - (j.upper - j.lower)
         verdict = "OK" if abs(diff) <= SPAN_TOLERANCE else f"MISMATCH {diff:+.2f} rad"
+        now = math.degrees(c.sign * (state.pos[i] - c.center) / STEPS_PER_RAD)
+        pose = f"now {now:+.0f}°" + (f", folded {math.degrees(fold[i]):+.0f}°" if i < 7 else "")
         report.append(f"{name}: span {measured:.2f} rad vs URDF {j.upper - j.lower:.2f} -> {verdict}; "
-                      f"center {center}, sign {signs[i]:+d}")
+                      f"center {center}, sign {signs[i]:+d}; {pose}")
     return cals, report

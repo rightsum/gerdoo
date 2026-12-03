@@ -7,6 +7,7 @@ import time
 
 import numpy as np
 
+from . import teensy_proto as TP
 from .backend import Targets
 
 
@@ -26,7 +27,10 @@ def describe(robot, rig) -> list[str]:
         q = np.array([robot.rad[n] for n in names])
         tip = rig.arm(side).fk(q).tcp * 100
         degs = " ".join(f"j{k + 1} {math.degrees(v):+6.1f}" for k, v in enumerate(q))
-        out.append(f"{side}  {degs}  tip ({tip[0]:.1f}, {tip[1]:.1f}, {tip[2]:.1f}) cm")
+        flag = TP.SF_TORQUE_R if side == "R" else TP.SF_TORQUE_L
+        held = robot.last is not None and robot.last.flags & flag
+        out.append(f"{side}  {degs}  tip ({tip[0]:.1f}, {tip[1]:.1f}, {tip[2]:.1f}) cm"
+                   + ("  [torque on: held by the Teensy; RT STOP, RT RESUME to release]" if held else ""))
     return out
 
 
