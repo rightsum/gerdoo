@@ -20,6 +20,7 @@ from .config import DriveConfig, EngageConfig, GripConfig, NeckConfig, Timing, W
 from .frames import Pose, mat_to_quat
 from .ik import ArmIK
 from .kinematics import FOLD_L, FOLD_R, Rig
+from .latency import Percentiles
 from .recording import RecState
 from .mapping import ArmMapper, OperatorFrame, head_to_neck, squeeze_to_grip, sticks_to_drive
 from .modes import ArmCmd, Inputs, Mode, ModeMachine, NeckCmd
@@ -57,8 +58,15 @@ class ServerConfig:
 class TeleopCore:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
-                 dataset: str = "", panel=None, pairing=None, robot_name: str = "Gerdoo", screen=None):
+                 dataset: str = "", panel=None, pairing=None, robot_name: str = "Gerdoo", screen=None,
+                 latency_csv=None):
         self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
+        self.ctrl_gap = Percentiles()   # milliseconds between accepted control packets (spec 6.12)
+        self.loop_late = Percentiles()  # how late each tick ran (TeleopServer fills it)
+        self._csv = None
+        if latency_csv:                 # the neck's catch-up: head target vs measured pan, every tick
+            self._csv = open(latency_csv, "w", buffering=1 << 16)
+            self._csv.write("t,head_pan_target,neck_pan\n")
         self.screen = screen       # callable(dict): what the robot's touchscreen shows (live session, stop)
         self.stopped = False       # stopped on the touchscreen until released there
         self.live = False
@@ -126,6 +134,19 @@ class TeleopCore:
         self.frame_id = 0
         self.next_video_t = 0.0
 
+    # ---------- latency (spec 6.12) ----------
+    def latency_line(self) -> str:
+        parts = [self.ctrl_gap.text("control gap"), self.loop_late.text("tick late")]
+        rtt = getattr(self.backend, "teensy_rtt", None)
+        if rtt is not None:
+            parts.append(rtt.text("teensy round trip"))
+        return "latency: " + " · ".join(parts)
+
+    def close(self) -> None:
+        if self._csv is not None:
+            self._csv.close()
+            self._csv = None
+
     # ---------- the robot's touchscreen (robot-face over 127.0.0.1) ----------
     def on_local(self, data: bytes, now: float) -> None:
         if data == b"GDX1stop":
@@ -181,6 +202,8 @@ class TeleopCore:
         else:
             self.pending_edges |= c.buttons & ~self.prev_buttons
             self.prev_buttons = c.buttons
+        if self.ctrl is not None:
+            self.ctrl_gap.add((now - self.t_ctrl) * 1000.0)
         self.ctrl, self.t_ctrl = c, now
 
     def _on_settings(self, p: P.SettingsPacket, now: float) -> None:
@@ -337,6 +360,8 @@ class TeleopCore:
                                    grip_force_cap=self.settings[3], strength=self.settings[4],
                                    neck_speed=cfg.neck_speed, rearm_arms=bool(edges & P.B_X),
                                    rearm_neck=bool(edges & P.B_A)), dt)
+        if self._csv is not None:
+            self._csv.write(f"{now:.4f},{self.neck_target[0]:.5f},{rs.neck[0]:.5f}\n")
         if self.recorder is not None:
             try:
                 self.recorder.poll(now)
@@ -515,11 +540,11 @@ class _LocalProto(asyncio.DatagramProtocol):
 class TeleopServer:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
-                 dataset: str = "", panel=None, pairing=None, screen=None):
+                 dataset: str = "", panel=None, pairing=None, screen=None, latency_csv=None):
         self.cfg = cfg
         self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera, wrist_cams=wrist_cams,
                                lidar=lidar, recorder=recorder, tasks=tasks, dataset=dataset, panel=panel,
-                               pairing=pairing, screen=screen)
+                               pairing=pairing, screen=screen, latency_csv=latency_csv)
         self.port: int | None = None
         self.local_port: int | None = None
 
@@ -536,13 +561,20 @@ class TeleopServer:
         except OSError as e:
             print(f"teleopd: no touchscreen stop listener on 127.0.0.1:{self.cfg.local_port} ({e})", flush=True)
         next_t = loop.time()
+        next_log = next_t + 10.0
         try:
             while not stop.is_set():
-                for data, addr in self.core.tick(loop.time()):
+                now = loop.time()
+                self.core.loop_late.add(max(0.0, now - next_t) * 1000.0)
+                for data, addr in self.core.tick(now):
                     transport.sendto(data, addr)
+                if now >= next_log:
+                    next_log = now + 10.0
+                    print(self.core.latency_line(), flush=True)
                 next_t += self.cfg.tick_s
                 await asyncio.sleep(max(0.0, next_t - loop.time()))
         finally:
             transport.close()
+            self.core.close()
             if local is not None:
                 local.close()

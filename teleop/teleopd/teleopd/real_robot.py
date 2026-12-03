@@ -22,6 +22,7 @@ from . import teensy_proto as TP
 from .backend import RobotState, Targets
 from .calibration import JOINT_FOR_ID, STEPS_PER_RAD, Calibration
 from .kinematics import FOLD_L, FOLD_R
+from .latency import Percentiles
 from .modes import Battery
 
 GROUP = ["R"] * 8 + ["L"] * 8 + ["N"] * 2
@@ -84,6 +85,8 @@ class RealRobot:
         self.allowed = {"R": True, "L": True, "N": True}
         self.owned = {"R": False, "L": False, "N": False}
         self.seen: set[int] = set()   # servo indices that have answered at least once
+        self.teensy_rtt = Percentiles()   # ms from a TARGETS frame to the STATE that echoes it (spec 6.12)
+        self._sent_at: dict[int, float] = {}
         self.goals: list[int | None] = [None] * 18
         self.rad: dict[str, float] = {}
         self.seq = 0
@@ -120,6 +123,9 @@ class RealRobot:
             except TP.FrameError:
                 continue
             now = self.clock()
+            sent = self._sent_at.pop(s.echo, None)
+            if sent is not None:
+                self.teensy_rtt.add((now - sent) * 1000.0)
             self.seen |= {i for i, p in enumerate(s.present) if p != TP.NO_REPLY}
             self._odometry(s, self.last)
             self.last, self.t_last = s, now
@@ -212,6 +218,9 @@ class RealRobot:
                                 grip_torque=int(t.grip_force_cap * 1000), drive_v=int(t.drive[0] * 1000),
                                 drive_w=int(t.drive[1] * 1000))
         self.tx.write(TP.wrap(frame.pack()))
+        self._sent_at[self.seq] = self.clock()
+        if len(self._sent_at) > 256:
+            self._sent_at.pop(next(iter(self._sent_at)))
 
     def state(self) -> RobotState:
         s = self.last

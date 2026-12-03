@@ -85,7 +85,7 @@ def _serve(a) -> int:
     screen = build_screen(a, sim=True)
     server = TeleopServer(cfg, robot, rig, key, video=a.video, recorder=rec, tasks=tasks, dataset=dataset,
                           panel=build_panel(a, sim=True), pairing=build_pairing(a, key, sim=True, screen=screen),
-                          screen=screen)
+                          screen=screen, latency_csv=a.latency_csv)
 
     async def main():
         stop = asyncio.Event()
@@ -163,7 +163,7 @@ def _serve_robot(a) -> int:
     server = TeleopServer(cfg, robot, rig, key, video=a.video, camera=camera, wrist_cams=wrists,
                           lidar=build_lidar(a), recorder=rec, tasks=tasks, dataset=dataset,
                           panel=build_panel(a, sim=False), pairing=build_pairing(a, key, sim=False, screen=screen),
-                          screen=screen)
+                          screen=screen, latency_csv=a.latency_csv)
 
     async def main():
         stop = asyncio.Event()
@@ -290,6 +290,7 @@ def main(argv=None) -> int:
     s.add_argument("--panel-url", default=None, help="robot-face Flask for the menu's slow controls "
                    "(default http://127.0.0.1:8080 on the robot; off in the simulator)")
     s.add_argument("--no-panel", action="store_true", help="no face/lights/voice/audio pages in the menu")
+    s.add_argument("--latency-csv", default=None, help="write t, head pan target, neck pan every tick (CSV)")
     s.add_argument("--lidar-port", type=int, default=47120, help="UDP port of scan_bridge's scans (-1: no LiDAR)")
     s.add_argument("--lidar-offset", type=float, default=0.0, help="deg CCW from the robot's forward to the LiDAR's 0")
     s.add_argument("--bind", default="0.0.0.0")
