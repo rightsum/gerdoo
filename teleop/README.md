@@ -7,9 +7,10 @@ head camera pinned in the room, the HUD and the menu, and sends head and control
 Design: [`docs/superpowers/specs/2026-12-03-vr-teleop-quest-native-design.md`](../docs/superpowers/specs/2026-12-03-vr-teleop-quest-native-design.md).
 Plans: `docs/superpowers/plans/2026-12-03-vr-teleop-*.md`.
 
-**State:** phases 1–5 are written and tested: the app and a simulated Gerdoo, the realtime Teensy link with the
+**State:** phases 1–6 are written and tested: the app and a simulated Gerdoo, the realtime Teensy link with the
 neck and head video, arm calibration and the real arms, the wheels with the ultrasonic stop on the Teensy, the
-real LiDAR, and recording LeRobot datasets. Nothing has been flashed or deployed. `teleopd serve --sim` runs the robot in the web demo's room
+real LiDAR, recording LeRobot datasets, the web panel's controls in the headset's menu, pairing with a code on
+the robot's touchscreen, a hold-to-stop on that screen, the battery mode, and latency logging. Nothing has been flashed or deployed. `teleopd serve --sim` runs the robot in the web demo's room
 (`sim_room.json`); `teleopd serve --robot` drives the real one.
 
 ## Setup on the Mac
@@ -42,6 +43,13 @@ adb push pair.cfg /sdcard/Android/data/org.gerdoo.teleop/files/pair.cfg   # then
 
 The pairing key lives in `~/.config/gerdoo/teleop_key` (mode 600) and in the app's private files. Never commit
 `pair.cfg` (it is git-ignored).
+
+**Pairing without a cable (phase 6):** an app with no `pair.cfg` looks for Gerdoo on the network by itself; the
+robot's touchscreen shows a 6-digit code for 2 minutes (teleopd also prints it, which is how the simulator shows
+it); type it on the keypad in the headset. The key then travels encrypted to a key the headset made for this
+pairing, and both sides check it with the code. Five wrong codes make a new code; a used or expired code is gone.
+The touchscreen says "Headset paired" afterwards: if it says so and your headset did not pair, someone else did
+(re-key with a new `~/.config/gerdoo/teleop_key` and pair again). The `adb push pair.cfg` route above still works.
 
 ## Build and install the app
 
@@ -168,6 +176,44 @@ python -c "from lerobot.datasets.lerobot_dataset import LeRobotDataset as D; d =
 A dataset keeps one camera set: recording with other cameras (say, the wrist cameras unplugged) needs another
 `--dataset` name. The writer is our own (`teleopd/lerobot_writer.py`, pyarrow + ffmpeg) because lerobot needs
 Python 3.12 and torch; it was checked against lerobot 0.7.0's loader.
+
+## Menu: the web panel's controls (phase 6)
+
+Menu › Face & mood, Lights, Reactor screen, Voice, Audio and Battery show what the robot-face panel shows and
+change it: teleopd talks to the panel's backend on the robot itself (`127.0.0.1:8080`, `--panel-url`,
+`--no-panel`), so the headset never needs the panel password. Pages refresh every 2 s and say "Waiting for the
+robot's panel service" when the backend does not answer. In the simulator the panel is off unless `--panel-url`
+points at a running robot-face.
+
+## Stop on the robot (phase 6)
+
+While someone drives Gerdoo from the headset, the touchscreen shows a red round button. **Press and hold it for
+1.5 s**: the Teensy turns every servo off and latches (`RT STOP`), the wheels stop, VR control ends and the headset
+shows "Stopped on the robot". The same button then says "Hold to release": holding it releases the Teensy
+(`RT RESUME`); the operator presses X (arms) or A (neck) to start again. It works when teleopd is down too (the
+panel sends `RT STOP` to the Teensy itself).
+
+## Battery (phase 6)
+
+teleopd reads the battery bridge's `/tmp/battery_status.json`: the motor pack's percent for the pill, and the
+battery-rules mode (`policy.mode`) for the rules in the design: `low` warns and folds after 60 s, `charging_in_place`
+keeps the sticks off, `charging_locked` and `stranded` move nothing. A missing or stale (60 s) file means "unknown":
+motion allowed, as the battery design says.
+
+## Latency (phase 6)
+
+teleopd prints a line every 10 s: the gaps between control packets from the headset, how late its own 100 Hz tick
+ran, and the round trip to the Teensy (a TARGETS frame to the STATE that echoes it). The headset's pills show its
+own round trip. Targets (spec 6.12): controller to servo command ≤ 30 ms; head camera glass-to-glass ≤ 100 ms;
+the neck catches a 30° head turn in about 0.25 s.
+
+- **Glass to glass:** show a millisecond clock on a screen next to the robot's head camera; film, with one phone
+  at 240 fps, the clock and the headset's lens together (the headset showing the head camera). The difference
+  between the clock and its picture in the lens is the glass-to-glass time; take the median of ten readings.
+- **Neck catch-up:** `serve --robot --latency-csv /tmp/neck.csv`, press A, turn your head 30° quickly and hold;
+  the CSV has `t, head_pan_target, neck_pan` every 10 ms: the time from the target's step to the neck reaching
+  90 % of it.
+- H.264 video is not built: the JPEG path stays unless glass-to-glass misses 100 ms.
 
 ## Controls
 

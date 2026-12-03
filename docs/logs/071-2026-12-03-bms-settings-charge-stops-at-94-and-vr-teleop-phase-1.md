@@ -4,7 +4,7 @@
 |---|---|
 | **Date** | 2026-12-03 |
 | **Type** | Bring-up + design decision + build |
-| **Status** | ✅ BMS settings set in the app and verified read-only over Bluetooth · ✅ "Stops at 94 %" explained (charger, not BMS) · ✅ Teaser v2 rendered · ✅ VR teleop design approved · ✅ Phase 1 built and tested in the simulator · ✅ Phases 2–4 written and tested (code only, nothing flashed) · ⏳ In-headset run waits for "Allow USB debugging" on the Quest · ⏳ Phases 5–6 |
+| **Status** | ✅ BMS settings set in the app and verified read-only over Bluetooth · ✅ "Stops at 94 %" explained (charger, not BMS) · ✅ Teaser v2 rendered · ✅ VR teleop design approved · ✅ Phase 1 built and tested in the simulator · ✅ Phases 2–6 written and tested (code only, nothing flashed) · ⏳ In-headset run waits for "Allow USB debugging" on the Quest · ⏳ Robot bring-up after reassembly |
 | **Severity** | Low |
 
 ---
@@ -212,7 +212,43 @@ a test that failed first:
   episode survives a teleopd restart.
 - Python 237 tests (one more runs only where lerobot is installed), Godot 55.
 
+### Phase 5 review
+
+A fresh reviewer found the recording work able to stall teleopd's 100 Hz loop for longer than the link timeout:
+the first B of a run opened the dataset on the loop, and stopping or discarding a long episode wrote or deleted
+files there. Teleopd then saw a "lost link", stopped the episode and held the arms. Now the dataset is opened when
+teleopd starts and every file operation runs on a background thread (checked with the reviewer's own end-to-end
+reproduction). Also fixed: a save that failed in its last step could save the episode twice on retry; one bad
+camera frame made an episode unsaveable (bad frames now become the previous good frame, marked as repeats); a
+recorder error could stop teleopd; a save that failed while the operator was already on the next episode was not
+offered again.
+
+## 10. Phase 6 (code only): the panel in the headset, pairing on the screen, the stop, battery, latency
+
+- **Menu:** Face & mood, Lights, Reactor screen, Voice, Audio and Battery in the headset, through teleopd to the
+  panel's backend on the robot (a worker thread; nothing waits on it). Pages are data: the headset draws whatever
+  teleopd describes. Two small changes to the panel's backend: mood and colour may now be set from the robot itself
+  (as most of its routes already allowed), and a public list of moods and colours.
+- **Pairing:** an unpaired headset looks for Gerdoo on the network; the touchscreen shows a 6-digit code; typed in
+  the headset, it proves the request, and the key travels encrypted (RSA) to a key the headset made just for it.
+  5 wrong codes make a new code. Godot has RSA but no key agreement, so this was the way without native code;
+  Python-to-Godot encryption was checked in a throwaway project first. The remaining risk is written in the plan's
+  ledger: someone on the home network who blocks the headset's request and guesses the code from it could pair
+  instead, and the touchscreen would show "Headset paired".
+- **Stop on the robot:** hold the red button on the touchscreen for 1.5 s: `RT STOP` at the Teensy (everything
+  limp, latched), VR control ends, the headset says "Stopped on the robot"; hold again to release. It works with
+  teleopd down.
+- **Battery:** teleopd reads the battery bridge's status file for the percent and the battery-rules mode; stale or
+  missing means unknown (motion allowed).
+- **Latency:** a line every 10 s (control packet gaps, tick lateness, the Teensy round trip) and a neck CSV for the
+  30° test; the glass-to-glass procedure is in the README. H.264 waits for that number.
+- Found on the way: the Godot test runner counted a test that crashed as passed (one test had silently skipped
+  its second half). Script errors now fail the run.
+- Python 280 tests, Godot 65, robot-face 233 (2 failures on the Mac only: the reactor screen's font exists only on
+  the robot).
+
 ## Next
 
-Phase 6 (menu proxies, pairing on the robot's screen, bystander stop, latency): code and tests only until the robot
-is reassembled and powered on.
+Everything is code and tests until the robot is reassembled and powered on. Then, in order, each step with the
+person's go-ahead: deploy, flash, neck ranges, the neck in the headset, arm calibration and the right arm, wheels
+on blocks, recording, the touchscreen stop.
