@@ -154,3 +154,21 @@ def test_tasks_roundtrip_and_limits():
 def test_recording_bits_and_task_setting():
     assert P.B_SAVE == 512 and P.B_DISCARD == 1024
     assert P.SETTING_RANGES[7] == (0.0, 31.0)
+
+
+def test_menu_page_roundtrip_and_limits():
+    items = [{"id": 1, "kind": "buttons", "label": "Mood", "options": ["happy", "calm"], "value": 1}]
+    m = P.MenuPacket(seq=9, page="Face & mood", waiting=True, items=items)
+    back = P.unpack_menu(P.pack_menu(m, K), K)
+    assert (back.seq, back.page, back.waiting, back.items) == (9, "Face & mood", True, items)
+    big = [{"id": i, "kind": "text", "label": "x" * 60, "value": "y" * 60} for i in range(40)]
+    b = P.pack_menu(P.MenuPacket(seq=1, page="Battery", items=big), K)
+    assert len(b) <= 1300 and 0 < len(P.unpack_menu(b, K).items) < 40     # trailing items dropped to fit
+    with pytest.raises(P.AuthError):
+        P.unpack_menu(b[:-1] + bytes([b[-1] ^ 1]), K)
+
+
+def test_menu_action_roundtrip():
+    a = P.ActionPacket(session=7, seq=3, nonce=0xCAFEF00D, page="Audio", item=1, value=42.0)
+    back = P.unpack_action(P.pack_action(a, K), K)
+    assert (back.session, back.seq, back.nonce, back.page, back.item, back.value) == (7, 3, 0xCAFEF00D, "Audio", 1, 42.0)

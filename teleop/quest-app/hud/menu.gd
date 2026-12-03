@@ -15,6 +15,8 @@ var settings := Settings.new()
 var panel: HudPanel
 var _section := "Arms"
 var _task_buttons: Array[Button] = []
+var _acted_at := -100.0
+const PROXIED := ["Face & mood", "Lights", "Reactor screen", "Voice", "Audio"]
 var _content: VBoxContainer
 var _tabs := {}
 var _since_send := 0.0
@@ -30,6 +32,8 @@ func _ready() -> void:
 		pointer.panels.append(panel)
 	if input:
 		input.pressed.connect(func(b): if b == "y": toggle())
+	if link:
+		link.menu_received.connect(_on_menu)
 	var theme := Theme.new()
 	theme.default_font_size = 28
 	panel.root.theme = theme
@@ -65,6 +69,22 @@ func _ready() -> void:
 	_content.add_theme_constant_override("separation", 14)
 	body.add_child(_content)
 	show_section("Arms")
+
+
+func _proxied_page(name: String) -> void:
+	var page: Dictionary = link.menu_pages.get(name, {}) if link else {}
+	if page.is_empty():
+		_content.add_child(UI.para("Waiting for the robot (teleopd sends this page).", 560, 24))
+		return
+	MenuPage.build(_content, page, func(item: int, value: float):
+		_acted_at = Time.get_ticks_msec() / 1000.0
+		link.send_action(name, item, value))
+
+
+## A newer copy of the open page redraws it, except right after the operator touched it (no slider jumps).
+func _on_menu(m: Dictionary) -> void:
+	if panel.visible and m.page == _section and Time.get_ticks_msec() / 1000.0 - _acted_at > 1.5:
+		show_section(_section)
 
 
 func task_buttons() -> Array[Button]:
@@ -169,10 +189,13 @@ func show_section(s: String) -> void:
 			_content.add_child(UI.para("The 15 cm stop is always on, whatever the setting.", 560))
 		"Recording":
 			_recording_page()
+		"Face & mood", "Lights", "Reactor screen", "Voice", "Audio":
+			_proxied_page(s)
 		"Battery":
 			var st: Dictionary = link.last_state
 			var pct: int = st.get("battery_pct", 255)
 			_content.add_child(UI.label("Motor pack: " + ("unknown" if pct == 255 else "%d%%" % pct), 30))
+			_proxied_page("Battery")
 		_:
 			_content.add_child(UI.para("Coming in a later step.", 560, 26))
 

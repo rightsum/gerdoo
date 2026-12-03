@@ -136,6 +136,43 @@ static func unpack_tasks(b: PackedByteArray, key: PackedByteArray) -> Dictionary
 	return {"seq": seq, "dataset": out[0], "tasks": out.slice(1)}
 
 
+## A menu page of the web panel's slow controls: {seq, page, waiting, items: Array[Dictionary]}.
+static func unpack_menu(b: PackedByteArray, key: PackedByteArray) -> Dictionary:
+	var body := _body(b, key, "GDM1", 12)
+	if body.is_empty():
+		return {}
+	var s := _buf(body)
+	s.seek(4)
+	var seq := s.get_u32()
+	var flags := s.get_u8()
+	var n := s.get_u8()
+	if 10 + n + 2 > body.size():
+		return {}
+	var page := body.slice(10, 10 + n).get_string_from_utf8()
+	s.seek(10 + n)
+	var ln := s.get_u16()
+	if 12 + n + ln != body.size():
+		return {}
+	var items = JSON.parse_string(body.slice(12 + n).get_string_from_utf8())
+	if not items is Array:
+		return {}
+	return {"seq": seq, "page": page, "waiting": flags & 1 == 1, "items": items}
+
+
+static func pack_action(f: Dictionary, key: PackedByteArray) -> PackedByteArray:
+	var s := _buf()
+	var name: PackedByteArray = String(f.page).to_utf8_buffer()
+	s.put_data("GDA1".to_ascii_buffer())
+	s.put_u32(f.session)
+	s.put_u32(f.seq)
+	s.put_u32(f.nonce)
+	s.put_float(f.value)
+	s.put_u8(f.item)
+	s.put_u8(name.size())
+	s.put_data(name)
+	return _signed(s, key)
+
+
 static func unpack_lidar(b: PackedByteArray, key: PackedByteArray) -> Dictionary:
 	var body := _body(b, key, "GDL1", 18)
 	if body.is_empty():

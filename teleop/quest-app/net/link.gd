@@ -7,6 +7,7 @@ signal state_received(s: Dictionary)
 signal lidar_received(ranges_mm: PackedInt32Array)
 signal note_received(id: int, text: String)
 signal tasks_received(t: Dictionary)
+signal menu_received(m: Dictionary)
 
 const STATE_PORT := 47110
 
@@ -20,6 +21,7 @@ var connected := false
 var rtt_ms := -1.0
 var last_state: Dictionary = {}
 var last_tasks: Dictionary = {}   # {dataset, tasks} from GDT1
+var menu_pages: Dictionary = {}   # page name -> {items, waiting} from GDM1
 var _udp := PacketPeerUDP.new()
 var _last_state_ms := -100000
 var _last_note := -1
@@ -74,6 +76,14 @@ func send_settings(rev: int, values: Dictionary) -> void:
 		"values": values}, key))
 
 
+func send_action(page: String, item: int, value: float) -> void:
+	if not is_paired():
+		return
+	seq += 1
+	_udp.put_packet(GProto.pack_action({"session": session, "seq": seq, "nonce": nonce, "page": page, "item": item,
+		"value": value}, key))
+
+
 func poll() -> void:
 	while _udp.get_available_packet_count() > 0:
 		var b := _udp.get_packet()
@@ -93,6 +103,11 @@ func poll() -> void:
 			if s.note_id != 0 and s.note_id != _last_note:
 				_last_note = s.note_id
 				note_received.emit(s.note_id, s.note)
+		elif magic == "GDM1":
+			var m := GProto.unpack_menu(b, key)
+			if not m.is_empty():
+				menu_pages[m.page] = m
+				menu_received.emit(m)
 		elif magic == "GDT1":
 			var t := GProto.unpack_tasks(b, key)
 			if not t.is_empty():

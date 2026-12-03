@@ -131,3 +131,21 @@ func test_tasks_fixture_unpacks() -> void:
 	var bad := _bytes("tasks")
 	bad[bad.size() - 1] ^= 1
 	T.ok(GProto.unpack_tasks(bad, _key()).is_empty(), "bad tag rejected")
+
+
+func test_menu_fixture_unpacks() -> void:
+	var j := _json("menu")
+	var m := GProto.unpack_menu(_bytes("menu"), _key())
+	T.ok(not m.is_empty(), "unpacked")
+	T.eq(m.page, j.page, "page")
+	T.eq(m.items.size(), j.items.size(), "items")
+	T.eq(m.items[1].label, "Level", "item label")
+	T.eq(int(m.items[1].value), 40, "item value")
+	T.ok(not m.waiting, "not waiting")
+
+
+func test_action_matches_fixture() -> void:
+	var j := _json("action")
+	var b := GProto.pack_action({"session": int(j.session), "seq": int(j.seq), "nonce": int(j.nonce),
+		"page": j.page, "item": int(j.item), "value": float(j.value)}, _key())
+	T.ok(b == _bytes("action"), "bytes equal the Python fixture")

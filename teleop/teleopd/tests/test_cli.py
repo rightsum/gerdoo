@@ -149,3 +149,16 @@ def test_cli_record_flags(tmp_path):
     assert build_recorder(a, ["head"], sim=False) == (None, [], "")
     r = subprocess.run([sys.executable, "-m", "teleopd", "serve", "--help"], capture_output=True, text=True)
     assert all(x in r.stdout for x in ("--record-root", "--dataset", "--tasks-file", "--no-record"))
+
+
+def test_panel_flags():
+    import argparse
+
+    from teleopd.__main__ import build_panel
+    a = argparse.Namespace(panel_url=None, no_panel=False)
+    assert build_panel(a, sim=True) is None
+    p = build_panel(a, sim=False)
+    assert p is not None
+    p.close()
+    a.no_panel = True
+    assert build_panel(a, sim=False) is None

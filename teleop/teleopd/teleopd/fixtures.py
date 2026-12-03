@@ -37,6 +37,18 @@ def sample_tasks() -> P.TasksPacket:
     return P.TasksPacket(seq=4, dataset="gerdoo-sim", tasks=["pick up the cube", "open the drawer", "wipe the table"])
 
 
+def sample_menu() -> P.MenuPacket:
+    return P.MenuPacket(seq=11, page="Lights", waiting=False, items=[
+        {"id": 1, "kind": "toggle", "label": "Automatic", "value": 0},
+        {"id": 2, "kind": "slider", "label": "Level", "min": 0, "max": 100, "step": 5, "value": 40},
+        {"id": 3, "kind": "buttons", "label": "Look", "options": ["auto", "idle"], "value": 1},
+        {"id": 4, "kind": "text", "label": "Motor pack", "value": "12.1 V · 86 %"}])
+
+
+def sample_action() -> P.ActionPacket:
+    return P.ActionPacket(session=0x1234ABCD, seq=6, nonce=0xCAFEF00D, page="Lights", item=2, value=70.0)
+
+
 def write_fixtures(out: Path = FIXTURE_DIR) -> None:
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -52,6 +64,8 @@ def write_fixtures(out: Path = FIXTURE_DIR) -> None:
         "settings": (P.pack_settings(settings, KEY),
                      {**asdict(settings), "values": {str(k): v for k, v in settings.values.items()}}),
         "tasks": (P.pack_tasks(sample_tasks(), KEY), asdict(sample_tasks())),
+        "menu": (P.pack_menu(sample_menu(), KEY), asdict(sample_menu())),
+        "action": (P.pack_action(sample_action(), KEY), asdict(sample_action())),
         "video": (frag, {"cam": 0, "frag_idx": 0, "frag_count": 1, "frame_id": 42, "t_capture_us": 123456,
                          "pan": 0.25, "tilt": -0.125, "payload_len": 40}),
     }

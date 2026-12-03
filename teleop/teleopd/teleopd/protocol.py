@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import math
 import secrets
 import struct
@@ -280,6 +281,76 @@ def unpack_tasks(b: bytes, key: bytes) -> TasksPacket:
     if k != len(body) or len(out) != n + 1:
         raise FormatError("task list length mismatch")
     return TasksPacket(seq, out[0], out[1:])
+
+
+# ---------- menu pages (teleopd -> Quest) and menu actions (Quest -> teleopd): the web panel's slow controls ----------
+_MENU = struct.Struct("<4sIBB")
+_ACTION = struct.Struct("<4sIIIfBB")
+MAX_MENU_JSON = 1200
+
+
+@dataclass
+class MenuPacket:
+    seq: int = 0
+    page: str = ""
+    waiting: bool = False
+    items: list = field(default_factory=list)
+
+
+@dataclass
+class ActionPacket:
+    session: int = 0
+    seq: int = 0
+    nonce: int = 0
+    page: str = ""
+    item: int = 0
+    value: float = 0.0
+
+
+def pack_menu(m: MenuPacket, key: bytes) -> bytes:
+    items = list(m.items)
+    raw = json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode()
+    while len(raw) > MAX_MENU_JSON and items:
+        items.pop()
+        raw = json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode()
+    name = _cut(m.page, 64)
+    body = _MENU.pack(b"GDM1", m.seq, 1 if m.waiting else 0, len(name)) + name + struct.pack("<H", len(raw)) + raw
+    return body + _mac(key, body)
+
+
+def unpack_menu(b: bytes, key: bytes) -> MenuPacket:
+    body = _check(b, key, b"GDM1", _MENU.size + 2)
+    _, seq, flags, n = _MENU.unpack_from(body)
+    k = _MENU.size + n
+    try:
+        (ln,) = struct.unpack_from("<H", body, k)
+        if k + 2 + ln != len(body):
+            raise FormatError("menu length mismatch")
+        items = json.loads(body[k + 2:].decode())
+        page = body[_MENU.size:k].decode()
+    except (struct.error, ValueError) as e:
+        raise FormatError("bad menu page") from e
+    if not isinstance(items, list):
+        raise FormatError("menu items must be a list")
+    return MenuPacket(seq, page, bool(flags & 1), items)
+
+
+def pack_action(a: ActionPacket, key: bytes) -> bytes:
+    name = _cut(a.page, 64)
+    body = _ACTION.pack(b"GDA1", a.session, a.seq, a.nonce, a.value, a.item, len(name)) + name
+    return body + _mac(key, body)
+
+
+def unpack_action(b: bytes, key: bytes) -> ActionPacket:
+    body = _check(b, key, b"GDA1", _ACTION.size)
+    _, session, seq, nonce, value, item, n = _ACTION.unpack_from(body)
+    if len(body) != _ACTION.size + n or not math.isfinite(value):
+        raise FormatError("bad menu action")
+    try:
+        page = body[_ACTION.size:].decode()
+    except UnicodeDecodeError as e:
+        raise FormatError("bad menu action page") from e
+    return ActionPacket(session, seq, nonce, page, item, value)
 
 
 # ---------- video fragments (teleopd -> Quest), no HMAC ----------

@@ -565,3 +565,44 @@ def test_a_pending_episode_is_offered_after_a_restart(rig, world, tmp_path):
     s2, rec2, w2 = rec_sim(rig, world, tmp_path)
     s2.run(0.3)
     assert s2.hs.last.rec_state == 2
+
+
+class FakePanel:
+    def __init__(self):
+        self.acts = []
+
+    def act(self, page, item, value):
+        self.acts.append((page, item, value))
+
+    def pages(self):
+        return {"Audio": {"items": [{"id": 1, "kind": "slider", "label": "Volume", "value": 55, "min": 0,
+                                     "max": 100, "step": 5}], "waiting": False},
+                "Battery": {"items": [], "waiting": True}}
+
+
+def test_menu_pages_and_actions_go_through_the_panel(rig, world):
+    s = Sim(rig, world)
+    panel = FakePanel()
+    s.core = TeleopCore(ServerConfig(), s.robot, rig, KEY, panel=panel)
+    menus = []
+    orig = s.run
+
+    def run(seconds):
+        for _ in range(int(round(seconds / 0.01))):
+            s.t += 0.01
+            s.core.on_packet(s.hs.control_bytes(int(s.t * 1e6)), ADDR, s.t)
+            for data, _addr in s.core.tick(s.t):
+                if data[:4] == b"GDS1":
+                    s.hs.on_state(data)
+                elif data[:4] == b"GDM1":
+                    menus.append(P.unpack_menu(data, KEY))
+    s.run = run
+    s.run(1.0)
+    assert {m.page for m in menus} == {"Audio", "Battery"}
+    a = P.ActionPacket(session=s.hs.c.session, seq=1, nonce=s.hs.c.nonce, page="Audio", item=1, value=30.0)
+    s.core.on_packet(P.pack_action(a, KEY), ADDR, s.t)
+    assert panel.acts == [("Audio", 1, 30.0)]
+    stale = P.ActionPacket(session=s.hs.c.session ^ 1, seq=2, nonce=s.hs.c.nonce, page="Audio", item=1, value=0.0)
+    s.core.on_packet(P.pack_action(stale, KEY), ADDR, s.t)
+    assert len(panel.acts) == 1                       # another session's action is ignored
+    assert orig

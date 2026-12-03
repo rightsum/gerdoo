@@ -674,10 +674,19 @@ def control():
     return resp
 
 
+@app.route("/api/face/options")
+def api_face_options():
+    """The mood and colour choices (public lists only; the config file also holds the password hash)."""
+    cfg = load_config()
+    return jsonify(moods=[m["id"] for m in cfg.get("moods", [])], colors=list(cfg.get("colors", [])))
+
+
 @app.route("/api/state", methods=["POST"])
 def api_set_state():
-    """Set the mood and/or eye colour. Body may contain either or both."""
-    if not logged_in():
+    """Set the mood and/or eye colour. Body may contain either or both.
+
+    teleopd (the VR headset's menu) calls this from localhost without a session, like the other panel routes."""
+    if not (logged_in() or local_only()):
         return jsonify(error="unauthorized"), 401
     data = request.get_json(silent=True) if request.is_json else request.form
     data = data or {}

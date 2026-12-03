@@ -40,3 +40,25 @@ func test_recording_page_lists_tasks_and_picks_one() -> void:
 	T.near(m.settings.values[Settings.TASK], 1.0, 1e-9, "picking a task sets setting 7")
 	m.panel.free()
 	m.free()
+
+
+func test_proxied_page_renders_and_acts() -> void:
+	var page := GProto.unpack_menu(FileAccess.get_file_as_bytes(ProjectSettings.globalize_path("res://") +
+		"/../fixtures/menu.bin"), FileAccess.get_file_as_string(ProjectSettings.globalize_path("res://") +
+		"/../fixtures/key.hex").strip_edges().hex_decode())
+	var box := VBoxContainer.new()
+	(Engine.get_main_loop() as SceneTree).root.add_child(box)   # sliders only signal inside the tree
+	var acts := []
+	MenuPage.build(box, page, func(item: int, value: float): acts.append([item, value]))
+	var toggle: CheckButton = MenuPage.find(box, 1)
+	var slider: HSlider = MenuPage.find(box, 2)
+	var look: Array = MenuPage.find(box, 3)
+	T.ok(toggle != null and not toggle.button_pressed, "toggle off")
+	T.near(slider.value, 40.0, 1e-6, "slider at 40")
+	T.eq(look.size(), 2, "two look buttons")
+	T.ok(look[1].button_pressed, "the current look selected")
+	toggle.button_pressed = true
+	slider.value = 70.0
+	look[0].pressed.emit()
+	T.eq(acts, [[1, 1.0], [2, 70.0], [3, 0.0]], "each control sends its item and value")
+	box.free()

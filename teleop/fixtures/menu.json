@@ -1,0 +1,38 @@
+{
+ "seq": 11,
+ "page": "Lights",
+ "waiting": false,
+ "items": [
+  {
+   "id": 1,
+   "kind": "toggle",
+   "label": "Automatic",
+   "value": 0
+  },
+  {
+   "id": 2,
+   "kind": "slider",
+   "label": "Level",
+   "min": 0,
+   "max": 100,
+   "step": 5,
+   "value": 40
+  },
+  {
+   "id": 3,
+   "kind": "buttons",
+   "label": "Look",
+   "options": [
+    "auto",
+    "idle"
+   ],
+   "value": 1
+  },
+  {
+   "id": 4,
+   "kind": "text",
+   "label": "Motor pack",
+   "value": "12.1 V · 86 %"
+  }
+ ]
+}

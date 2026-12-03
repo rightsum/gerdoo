@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from collections import deque
 from dataclasses import dataclass
 
@@ -55,8 +56,12 @@ class ServerConfig:
 class TeleopCore:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
-                 dataset: str = ""):
+                 dataset: str = "", panel=None):
         self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
+        self.panel = panel         # panel.PanelProxy: the web panel's slow controls (phase 6)
+        self.menu_seq = 0
+        self.menu_sent: dict[str, str] = {}
+        self.menu_rr = 0
         self.recorder = recorder   # recording.Recorder: B starts/stops episodes (phase 5)
         self.tasks = list(tasks) if tasks else [DEFAULT_TASK]
         self.dataset = dataset
@@ -118,6 +123,11 @@ class TeleopCore:
     def on_packet(self, data: bytes, addr, now: float) -> None:
         magic = data[:4]
         try:
+            if magic == b"GDA1":
+                a = P.unpack_action(data, self.key)
+                if self.panel is not None and a.session == self.gate.session and self.nonces.valid(a.nonce, now):
+                    self.panel.act(a.page, a.item, a.value)
+                return
             if magic == b"GDC1":
                 c = P.unpack_control(data, self.key)
             elif magic == b"GDP1":
@@ -308,6 +318,10 @@ class TeleopCore:
             return out
         if self.tick_n % 2 == 0:
             out.append((self._state(now, rs, o, match, grips, assist), (self.client_ip, cfg.app_state_port)))
+        if self.tick_n % 25 == 0 and self.panel is not None:
+            m = self._menu_page()
+            if m is not None:
+                out.append((P.pack_menu(m, self.key), (self.client_ip, cfg.app_state_port)))
         if self.tick_n % 100 == 0 and self.recorder is not None:
             self.tasks_seq += 1
             out.append((P.pack_tasks(P.TasksPacket(self.tasks_seq, self.dataset, self.tasks), self.key),
@@ -351,6 +365,22 @@ class TeleopCore:
                 for frag in P.fragment_jpeg(0, fid, int(round(t_cap * 1e6)), pan, tilt, jpeg):
                     out.append((frag, (self.client_ip, cfg.app_video_port)))
         return out
+
+    # ---------- menu pages (phase 6) ----------
+    def _menu_page(self):
+        """A changed page first, otherwise the next one in turn (every page at least every ~1.5 s)."""
+        pages = self.panel.pages()
+        if not pages:
+            return None
+        names = list(pages)
+        blobs = {n: json.dumps(pages[n], sort_keys=True) for n in names}
+        changed = [n for n in names if self.menu_sent.get(n) != blobs[n]]
+        name = changed[0] if changed else names[self.menu_rr % len(names)]
+        if not changed:
+            self.menu_rr += 1
+        self.menu_sent[name] = blobs[name]
+        self.menu_seq += 1
+        return P.MenuPacket(self.menu_seq, name, bool(pages[name].get("waiting")), pages[name].get("items", []))
 
     # ---------- recording (phase 5) ----------
     def _task_index(self) -> int:
@@ -442,10 +472,10 @@ class _Proto(asyncio.DatagramProtocol):
 class TeleopServer:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
-                 dataset: str = ""):
+                 dataset: str = "", panel=None):
         self.cfg = cfg
         self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera, wrist_cams=wrist_cams,
-                               lidar=lidar, recorder=recorder, tasks=tasks, dataset=dataset)
+                               lidar=lidar, recorder=recorder, tasks=tasks, dataset=dataset, panel=panel)
         self.port: int | None = None
 
     async def run(self, stop: asyncio.Event) -> None:

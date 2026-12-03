@@ -25,6 +25,15 @@ def load_tasks(path) -> list[str]:
     return [ln.strip() for ln in p.read_text().splitlines() if ln.strip() and not ln.strip().startswith("#")]
 
 
+def build_panel(a, sim: bool):
+    """The web panel's slow controls through Flask on localhost (robot: on unless --no-panel; sim: --panel-url)."""
+    url = a.panel_url or (None if sim else "http://127.0.0.1:8080")
+    if a.no_panel or not url:
+        return None
+    from .panel import PanelProxy
+    return PanelProxy(url)
+
+
 def build_recorder(a, cameras: list[str], sim: bool):
     """(Recorder or None, tasks, dataset name) from the serve flags."""
     if a.no_record:
@@ -54,7 +63,7 @@ def _serve(a) -> int:
     cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms, video_delay_s=a.video_delay_ms / 1000)
     rec, tasks, dataset = build_recorder(a, ["head"] if a.video == "test" else [], sim=True)
     server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video, recorder=rec, tasks=tasks,
-                          dataset=dataset)
+                          dataset=dataset, panel=build_panel(a, sim=True))
 
     async def main():
         stop = asyncio.Event()
@@ -126,7 +135,8 @@ def _serve_robot(a) -> int:
     cams = (["head"] if camera is not None else []) + [{1: "left_wrist", 2: "right_wrist"}[c] for c in wrists]
     rec, tasks, dataset = build_recorder(a, cams, sim=False)
     server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video, camera=camera,
-                          wrist_cams=wrists, lidar=build_lidar(a), recorder=rec, tasks=tasks, dataset=dataset)
+                          wrist_cams=wrists, lidar=build_lidar(a), recorder=rec, tasks=tasks, dataset=dataset,
+                          panel=build_panel(a, sim=False))
 
     async def main():
         stop = asyncio.Event()
@@ -250,6 +260,9 @@ def main(argv=None) -> int:
     s.add_argument("--dataset", default=None, help="dataset name (default gerdoo-robot / gerdoo-sim)")
     s.add_argument("--tasks-file", default="~/.config/gerdoo/tasks.txt", help="recording tasks, one per line")
     s.add_argument("--no-record", action="store_true", help="B does nothing")
+    s.add_argument("--panel-url", default=None, help="robot-face Flask for the menu's slow controls "
+                   "(default http://127.0.0.1:8080 on the robot; off in the simulator)")
+    s.add_argument("--no-panel", action="store_true", help="no face/lights/voice/audio pages in the menu")
     s.add_argument("--lidar-port", type=int, default=47120, help="UDP port of scan_bridge's scans (-1: no LiDAR)")
     s.add_argument("--lidar-offset", type=float, default=0.0, help="deg CCW from the robot's forward to the LiDAR's 0")
     s.add_argument("--bind", default="0.0.0.0")
