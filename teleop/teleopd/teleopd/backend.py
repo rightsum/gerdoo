@@ -1,0 +1,43 @@
+"""What teleopd sends to a robot and what it reads back. SimRobot (phase 1) and the real Teensy link (phase 2)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
+
+import numpy as np
+
+from .modes import Battery
+
+
+@dataclass
+class Targets:
+    arm_q: dict            # side -> np.ndarray(7) | None (None: keep the last target)
+    grip: dict             # side -> gripper joint, rad
+    torque: dict           # side -> bool (False: limp)
+    neck: tuple | None     # (pan, tilt) rad, or None to hold
+    drive: tuple           # (v m/s, w rad/s)
+    max_joint_speed: float  # rad/s
+    grip_force_cap: float   # 0..1 torque limit of the gripper servo
+    strength: float         # 0..1 torque limit of the arm servos
+
+
+@dataclass
+class RobotState:
+    t: float
+    arm_q: dict            # side -> np.ndarray(7), measured
+    grip: dict             # side -> gripper joint, rad, measured
+    torque: dict           # side -> bool
+    neck: tuple            # (pan, tilt) measured
+    drive: tuple           # (v, w) measured
+    base_pose: tuple       # (x, y, yaw) odometry / sim pose
+    max_servo_temp_c: float
+    sonar_m: dict          # FL, FR, BL, BR -> metres or None
+    lidar_mm: np.ndarray | None  # 360 ranges, index = bearing in degrees CCW from forward, 0 = no return
+    battery_pct: int | None
+    battery: Battery
+
+
+class RobotBackend(Protocol):
+    def apply(self, targets: Targets, dt: float) -> None: ...
+
+    def state(self) -> RobotState: ...
