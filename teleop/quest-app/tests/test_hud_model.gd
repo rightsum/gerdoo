@@ -1,0 +1,68 @@
+extends RefCounted
+
+
+func _texts(pills: Array) -> Array:
+	return pills.map(func(p): return p.text)
+
+
+func test_pills_following() -> void:
+	var p := HudModel.pills({"mode": 4, "neck_follow": 1, "battery_pct": 94}, 18.4)
+	T.eq(_texts(p), ["Neck follows head", "Arms follow hands", "94%", "18 ms"], "texts")
+	T.eq(p[0].tone, "live", "neck tone")
+	T.eq(p[1].tone, "arms", "arms tone")
+
+
+func test_pills_resting() -> void:
+	var p := HudModel.pills({"mode": 0, "neck_follow": 0, "battery_pct": 255}, 30.0)
+	T.eq(_texts(p), ["Neck holding", "Arms resting · limp", "battery ?", "30 ms"], "texts")
+	T.eq(p[1].tone, "muted", "limp is muted")
+
+
+func test_pills_no_link() -> void:
+	T.eq(_texts(HudModel.pills({}, -1.0)), ["no link"], "only the link pill")
+
+
+func test_lidar_bar_order() -> void:
+	var r := PackedInt32Array()
+	r.resize(360)
+	r[90] = 400  # an obstacle 0.4 m to the left
+	var bars := HudModel.lidar_bars(r)
+	T.eq(bars.size(), 72, "count")
+	var best := 0
+	for i in bars.size():
+		if bars[i].h01 > bars[best].h01:
+			best = i
+	T.eq(best, 18, "left is a quarter of the way across")
+	T.near(bars[18].h01, 1.0, 1e-6, "0.4 m is a full bar")
+
+
+func test_lidar_tones() -> void:
+	var r := PackedInt32Array()
+	r.resize(360)
+	r[0] = 500
+	r[180] = 1000
+	r[270] = 2000
+	var bars := HudModel.lidar_bars(r)
+	T.eq(bars[36].tone, "near", "front 0.5 m")
+	T.eq(bars[0].tone, "mid", "back 1.0 m")
+	T.eq(bars[54].tone, "far", "right 2.0 m")
+
+
+func test_neck_dot_limits() -> void:
+	T.ok(HudModel.neck_dot(deg_to_rad(90), deg_to_rad(30)).is_equal_approx(Vector2(0, 0)), "top-left corner")
+	var c := HudModel.neck_dot(0.0, 0.0)
+	T.near(c.x, 0.5, 1e-6, "centre x")
+	T.near(c.y, 30.0 / 45.0, 1e-6, "centre y")
+
+
+func test_closest_text() -> void:
+	var r := PackedInt32Array()
+	r.resize(360)
+	r[35] = 420
+	r[200] = 900
+	var c := HudModel.closest(r)
+	T.near(c.m, 0.42, 1e-6, "metres")
+	T.eq(c.text, "Closest 0.42 m · front-left", "text")
+	var none := PackedInt32Array()
+	none.resize(360)
+	T.eq(HudModel.closest(none).text, "", "nothing seen")

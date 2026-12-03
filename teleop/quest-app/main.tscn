@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://main.gd" id="1"]
 [ext_resource type="Script" path="res://net/link.gd" id="2"]
@@ -6,6 +6,7 @@
 [ext_resource type="Script" path="res://net/video_receiver.gd" id="4"]
 [ext_resource type="Script" path="res://sim/sim_cameras.gd" id="5"]
 [ext_resource type="Script" path="res://xr/head_patch.gd" id="6"]
+[ext_resource type="Script" path="res://hud/hud.gd" id="7"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1")
@@ -42,6 +43,11 @@ script = ExtResource("5")
 [node name="HeadPatch" type="Node3D" parent="." node_paths=PackedStringArray("camera")]
 script = ExtResource("6")
 camera = NodePath("../XROrigin3D/XRCamera3D")
+
+[node name="Hud" type="Node3D" parent="." node_paths=PackedStringArray("camera", "link")]
+script = ExtResource("7")
+camera = NodePath("../XROrigin3D/XRCamera3D")
+link = NodePath("../Link")
 
 [node name="Status" type="Label3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, -2)

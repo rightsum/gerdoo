@@ -7,8 +7,13 @@ extends Node
 @export var right: XRController3D
 @export var link: RobotLink
 
+signal pressed(button: String)
+
+const NAMES := ["x", "y", "a", "b", "l_click", "r_click", "l_trig", "r_trig"]
+
 var focused := false
 var visible := false
+var _prev_bits := 0
 
 
 static func pack_buttons(b: Dictionary) -> int:
@@ -18,6 +23,14 @@ static func pack_buttons(b: Dictionary) -> int:
 		if b.get(order[i], false):
 			bits |= 1 << i
 	return bits
+
+
+static func edges(prev_bits: int, bits: int) -> Array:
+	var out := []
+	for i in NAMES.size():
+		if bits & (1 << i) and not prev_bits & (1 << i):
+			out.append(NAMES[i])
+	return out
 
 
 static func flags(is_focused: bool, head: bool, l: bool, r: bool) -> int:
@@ -67,7 +80,11 @@ func control_fields() -> Dictionary:
 
 func _physics_process(_delta: float) -> void:
 	if link and camera and left and right:
-		link.send_control(control_fields())
+		var f := control_fields()
+		for name in edges(_prev_bits, f.buttons):
+			pressed.emit(name)
+		_prev_bits = f.buttons
+		link.send_control(f)
 
 
 ## Haptics: side is "left" or "right"; amplitude 0..1.

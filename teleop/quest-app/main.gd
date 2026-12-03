@@ -8,6 +8,8 @@ const S_SIM := 4
 @onready var video: VideoReceiver = $Video
 @onready var sim: SimCameras = $Sim
 @onready var head_patch: HeadPatch = $HeadPatch
+@onready var hud: Hud = $Hud
+@onready var cam: XRCamera3D = $XROrigin3D/XRCamera3D
 
 var wrist_textures := {}
 var _shot_path := ""
@@ -21,12 +23,24 @@ func _ready() -> void:
 		get_viewport().use_xr = true
 	else:
 		status.text = "Gerdoo Teleop · OpenXR not available"
+		cam.fov = 100.0  # desktop preview: see more of the HUD
+	var env := WorldEnvironment.new()
+	env.environment = Environment.new()
+	env.environment.background_mode = Environment.BG_COLOR
+	env.environment.background_color = Color("#05070B")
+	add_child(env)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-40, 25, 0)
+	add_child(sun)
 	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--look="):  # desktop preview: turn the whole view
+			$XROrigin3D.rotation_degrees.y = float(a.trim_prefix("--look="))
 		if a.begins_with("--screenshot="):
 			_shot_path = a.trim_prefix("--screenshot=")
 		elif a.begins_with("--after="):
 			_shot_at = float(a.trim_prefix("--after="))
 	link.state_received.connect(_on_state)
+	$Input.pressed.connect(_on_pressed)
 	video.frame_ready.connect(_on_frame)
 	sim.frame_ready.connect(_on_frame)
 
@@ -37,6 +51,11 @@ func _on_state(s: Dictionary) -> void:
 		sim.set_state(s)
 	else:
 		sim.active = false
+
+
+func _on_pressed(button: String) -> void:
+	if button == "b":
+		hud.add_note("Recording comes in a later step.")
 
 
 func _on_frame(cam: int, tex: Texture2D, meta: Dictionary) -> void:

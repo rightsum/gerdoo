@@ -17,3 +17,9 @@ func test_pose_ok() -> void:
 	T.ok(InputReader.pose_ok(Vector3(0.1, 1.0, -0.3), Quaternion.IDENTITY), "finite")
 	T.ok(not InputReader.pose_ok(Vector3(NAN, 1.0, 0.0), Quaternion.IDENTITY), "nan position")
 	T.ok(not InputReader.pose_ok(Vector3.ZERO, Quaternion(INF, 0, 0, 1)), "inf rotation")
+
+
+func test_press_edges() -> void:
+	T.eq(InputReader.edges(0, 0x29), ["x", "b", "r_click"], "rising edges")
+	T.eq(InputReader.edges(0x29, 0x29), [], "held is not a press")
+	T.eq(InputReader.edges(0x29, 0x08), [], "release is not a press")

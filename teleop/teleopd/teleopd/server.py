@@ -111,6 +111,7 @@ class TeleopCore:
             for m in self.mappers.values():
                 m.engaged = False
             self.prev_buttons = c.buttons
+            self.frame.recenter(c.head_pos, c.head_quat)  # the HUD and rings start in front of the operator
         else:
             self.pending_edges |= c.buttons & ~self.prev_buttons
             self.prev_buttons = c.buttons

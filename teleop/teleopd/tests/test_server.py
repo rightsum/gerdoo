@@ -220,3 +220,12 @@ def test_real_udp_roundtrip(rig, world):
 
     st = asyncio.run(main())
     assert st is not None and st.mode == Mode.LIMP and st.echo_seq > 0
+
+
+def test_new_session_recenters_on_first_packet(rig, world):
+    s = Sim(rig, world)
+    s.hs.c.head_pos = [0.3, 1.5, -0.2]
+    s.hs.look(30)
+    st = s.run(0.3)
+    assert st.op_rest_pos == pytest.approx([0.3, 1.5, -0.2], abs=1e-6)
+    assert st.op_rest_yaw == pytest.approx(np.radians(30), abs=1e-4)
