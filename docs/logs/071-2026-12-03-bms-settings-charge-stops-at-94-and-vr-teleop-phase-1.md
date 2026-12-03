@@ -124,6 +124,25 @@ Built on branch `feat/vr-teleop` (local commits only), plan
   and the Quest's system recentre treated as tracking loss, one JPEG decode in flight per camera (the old path
   leaked every frame), video resets after a teleopd restart and dims when stale.
 
+### Phase 2 review and fixes
+
+A fresh reviewer read the phase 2 branch and said "not to be flashed as is": a USB gap just over 100 ms or a teleopd
+restart made the robot go limp, and a hold pose captured from a missed servo reply could swing a servo at full speed.
+Fixed, each with a test that failed first:
+
+- **Keep bits** in TARGETS (one per group: right arm, left arm, neck): "change nothing, hold where you are". teleopd
+  sends keep before it has seen the Teensy's first STATE, for groups masked after a link loss, and for groups the
+  Teensy reports torqued that this teleopd never asked for. The firmware never switches off a group the host never
+  switched on (console torque is held, not dropped). The decision is one pure function (`src/rt/rt_logic.h`) with
+  host tests, and the Python stand-in for the Teensy now runs the same rule.
+- Holds are captured from the last good reading and approached at most 60 steps a tick; joints without a stored
+  range only ever hold. Known ranges clamp linearly (never round the back of the range).
+- `serve --robot` waits for the first STATE before starting, so a restarted teleopd finds held arms and starts in
+  HOLD. X re-arms the arms and A the neck, only with the link up. A held neck keeps one target instead of chasing its
+  own sag. `ARM x TORQUE OFF` on the console now stops everything during realtime; `RT STOP` switches all servos off
+  with one broadcast.
+- Python 183 tests, host C++ 29, Godot 48; the firmware compiles. Nothing flashed.
+
 ## 7. Phase 3 (code only)
 
 - `cal-arm` turns an arm's stored end-stop ranges (`ARM <side> STATE`) and the person's per-joint signs into the

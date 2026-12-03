@@ -18,15 +18,15 @@ class Clock:
         return self.t
 
 
-def targets(neck=None, torque_r=False, rearm=False):
+def targets(neck=None, torque_r=False, rearm=False, rearm_arms=False):
     return Targets(arm_q={"L": None, "R": None}, grip={"L": 1.7, "R": 1.7}, torque={"L": False, "R": torque_r},
                    neck=neck, drive=(0.0, 0.0), max_joint_speed=1.5, grip_force_cap=0.4, strength=0.6,
-                   neck_speed=4.7, rearm=rearm)
+                   neck_speed=4.7, rearm_neck=rearm, rearm_arms=rearm_arms)
 
 
-def rig(**kw):
+def rig(fake_kw=None, **kw):
     clock = Clock()
-    fake = FakeTeensy(neck_limits={21: (1024, 3072), 22: (1877, 2389)})
+    fake = FakeTeensy(neck_limits={21: (1024, 3072), 22: (1877, 2389)}, **(fake_kw or {}))
     robot = RealRobot(fake, Calibration(NECK_CAL), clock=clock, **kw)
     return clock, fake, robot
 
@@ -65,7 +65,7 @@ def test_missing_neck_reply_is_not_tagged():
     assert robot.neck_at(clock_before - 0.1) is not None
 
 
-def test_link_loss_then_reboot_needs_rearm():
+def test_link_loss_then_reboot_needs_rearm():  # noqa: D103
     clock, fake, robot = rig(neck=True)
     run(clock, fake, robot, targets(neck=(0.2, 0.0), rearm=True), 0.5)
     assert fake.flags & TP.SF_NECK_TORQUE
@@ -96,3 +96,77 @@ def test_fake_teensy_watchdog_holds():
     for _ in range(30):           # 0.3 s with no frames at all
         fake.advance(0.01)
     assert fake.flags & TP.SF_HOLDING and fake.flags & TP.SF_NECK_TORQUE   # holds, never limp
+
+
+def test_short_usb_gap_keeps_torque():
+    """Phase 2 review C1: a 150 ms gap with no reboot must not switch anything off."""
+    clock, fake, robot = rig(neck=True)
+    run(clock, fake, robot, targets(neck=(0.2, 0.0), rearm=True), 0.5)
+    fake.disconnect()
+    run(clock, fake, robot, targets(neck=(0.2, 0.0)), 0.15)
+    fake.reconnect()
+    run(clock, fake, robot, targets(neck=(0.2, 0.0)), 0.5)
+    assert fake.flags & TP.SF_NECK_TORQUE
+    assert fake.targets.flags & TP.TF_KEEP_N          # masked: keep, never "off"
+
+
+def test_masked_fold_then_limp_does_not_drop():
+    """A masked group stays held even when teleopd later asks for it off (its fold was masked too)."""
+    clock, fake, robot = rig(neck=True)
+    run(clock, fake, robot, targets(neck=(0.2, 0.0), rearm=True), 0.5)
+    fake.disconnect()
+    run(clock, fake, robot, targets(neck=(0.2, 0.0)), 0.15)
+    fake.reconnect()
+    run(clock, fake, robot, targets(neck=None), 0.5)  # teleopd now asks for no neck torque
+    assert fake.flags & TP.SF_NECK_TORQUE
+
+
+def test_no_frames_change_anything_before_the_first_state():
+    """Phase 2 review C2 / minor 1: before any STATE the robot only sends keep frames."""
+    clock, fake, robot = rig(fake_kw={"torque": {"R": True}}, neck=True)
+    robot.apply(targets(neck=(0.3, 0.0)), 0.01)
+    fake.advance(0.01)
+    assert fake.targets.flags == TP.TF_KEEP_R | TP.TF_KEEP_L | TP.TF_KEEP_N
+
+
+def test_wait_ready_then_core_starts_in_hold():
+    """Phase 2 review C2: a restarted teleopd finds the right arm held and starts in HOLD."""
+    import numpy as np
+    from teleopd.fake_headset import FakeHeadset
+    from teleopd.kinematics import Rig
+    from teleopd.modes import Mode
+    from teleopd.server import ServerConfig, TeleopCore
+    arm_cal = [JointCal(i, f"R_j{i}", 2048, 1, 100, 4000) for i in range(1, 8)] + [JointCal(8, "R_gripper", 2048, 1, 100, 4000)]
+    clock = Clock()
+    fake = FakeTeensy(torque={"R": True}, arm_limits={i: (100, 4000) for i in range(1, 9)})
+    robot = RealRobot(fake, Calibration(arm_cal + NECK_CAL), arms=("R",), clock=clock)
+    assert robot.wait_ready(2.0, sleep=lambda dt: (fake.advance(dt), setattr(clock, "t", clock.t + dt)))
+    core = TeleopCore(ServerConfig(arms=("R",)), robot, Rig.load(), b"\x42" * 32)
+    for _ in range(5):
+        core.tick(clock.t)
+        fake.advance(0.01)
+        clock.t += 0.01
+    assert core.machine.mode == Mode.HOLD and fake.flags & TP.SF_TORQUE_R
+
+
+def test_console_torque_is_held_not_dropped():
+    """Phase 2 review I1: arms torqued from the console stay held when teleopd runs with arms off."""
+    clock, fake, robot = rig(fake_kw={"torque": {"R": True}}, arms=(), neck=True)
+    run(clock, fake, robot, targets(neck=(0.1, 0.0), rearm=True), 0.5)
+    assert fake.flags & TP.SF_TORQUE_R
+
+
+def test_rearm_is_per_group_and_needs_the_link():
+    """Phase 2 review I6: A re-arms the neck only, X the arms only, and only with the link up."""
+    clock, fake, robot = rig(neck=True)
+    run(clock, fake, robot, targets(neck=(0.2, 0.0), rearm=True), 0.3)
+    fake.disconnect()
+    run(clock, fake, robot, targets(neck=(0.2, 0.0), rearm=True), 0.2)  # A while the link is down: ignored
+    fake.reboot()
+    fake.reconnect()
+    run(clock, fake, robot, targets(neck=(0.2, 0.0)), 0.3)
+    assert not robot.allowed["N"]
+    run(clock, fake, robot, targets(neck=(0.2, 0.0), rearm_arms=True), 0.05)
+    assert not robot.allowed["N"] and robot.allowed["R"]
+    run(clock, fake, robot, targets(neck=(0.2, 0.0), rearm=True), 0.05)
+    assert robot.allowed["N"]

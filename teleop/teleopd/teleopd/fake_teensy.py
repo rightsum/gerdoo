@@ -1,11 +1,13 @@
 """An in-memory emulation of the realtime firmware (teensy_microros/rt_link.ino) for tests: same frames, same
-clamps, same 200 ms hold, servos that move at the commanded speed."""
+clamps, same 200 ms hold, same per-group torque rule (src/rt/rt_logic.h), servos that move at the commanded speed.
+Silent until the first TARGETS frame starts realtime mode (rtStart), like the firmware."""
 from __future__ import annotations
 
 from . import teensy_proto as TP
 
 GROUP = ["R"] * 8 + ["L"] * 8 + ["N"] * 2
 FLAG = {"R": TP.TF_TORQUE_R, "L": TP.TF_TORQUE_L, "N": TP.TF_NECK}
+KEEP = {"R": TP.TF_KEEP_R, "L": TP.TF_KEEP_L, "N": TP.TF_KEEP_N}
 STATE_FLAG = {"R": TP.SF_TORQUE_R, "L": TP.SF_TORQUE_L, "N": TP.SF_NECK_TORQUE}
 MAX_STEP = 60
 
@@ -14,11 +16,29 @@ def _wrap(d: float) -> float:
     return (d + 2048) % 4096 - 2048
 
 
+def decide_group(g: dict, req: bool, keep: bool, holding: bool) -> tuple[bool, bool, bool]:
+    """rt_logic.h decide_group: (torque, use_hold, capture); updates g (applied, host_owned, held)."""
+    torque, use_hold = g["applied"], False
+    if holding or keep:
+        use_hold = True
+    elif req:
+        torque, g["host_owned"] = True, True
+    elif g["applied"] and not g["host_owned"]:
+        use_hold = True
+    else:
+        torque = False
+    capture = (use_hold and not g["held"]) or (torque and not g["applied"])
+    g["held"], g["applied"] = use_hold, torque
+    return torque, use_hold, capture
+
+
 class FakeTeensy:
-    def __init__(self, neck_limits=None, arm_limits=None, start=2048, drive_cpr=0):
+    def __init__(self, neck_limits=None, arm_limits=None, start=2048, drive_cpr=0, torque=None):
         self.limits = {**(arm_limits or {}), **(neck_limits or {})}
         self.pos = {i: float(start) for i in TP.SERVO_IDS}
-        self.torque = {"R": False, "L": False, "N": False}
+        self.torque = {"R": False, "L": False, "N": False, **(torque or {})}  # torque from the console before realtime
+        self.active = False
+        self.groups: dict[str, dict] = {}
         self.deframer = TP.Deframer()
         self.out = bytearray()
         self.targets: TP.TargetsFrame | None = None
@@ -30,7 +50,6 @@ class FakeTeensy:
         self.seq = 0
         self.hold: dict[int, float] = {}
         self._acc = 0.0
-        self._was_holding = True
         self.drive_cpr = drive_cpr
         self.enc = [0, 0]
         self._enc_f = [0.0, 0.0]
@@ -46,7 +65,12 @@ class FakeTeensy:
                 self.targets = TP.TargetsFrame.parse(p)
                 self.last_frame = self.t
             except TP.FrameError:
-                pass
+                continue
+            if not self.active:   # rtStart: console arm torque is inherited, held, never owned by the host
+                self.active = True
+                self.groups = {g: {"applied": self.torque[g] and g != "N", "host_owned": False, "held": False}
+                               for g in ("R", "L", "N")}
+                self.torque["N"] = False
 
     def read(self) -> bytes:
         if not self.connected:
@@ -64,6 +88,7 @@ class FakeTeensy:
 
     def reboot(self) -> None:
         self.torque = {"R": False, "L": False, "N": False}
+        self.active, self.groups = False, {}
         self.targets, self.last_frame, self.hold, self.out = None, None, {}, bytearray()
 
     def advance(self, dt: float) -> None:
@@ -104,25 +129,34 @@ class FakeTeensy:
         self._enc_written = list(self.enc)
         return flags
 
+    def _hold_goal(self, sid: int) -> float:
+        g = self.hold.get(sid, self.pos[sid])
+        if sid in self.limits:
+            lo, hi = self.limits[sid]
+            g = max(lo, min(hi, g))
+        return (self.pos[sid] + max(-MAX_STEP, min(MAX_STEP, _wrap(g - self.pos[sid])))) % 4096
+
     def _tick(self) -> None:
+        if not self.active:
+            return
         holding = self.last_frame is None or self.t - self.last_frame > 0.2
-        if holding and not self._was_holding:
-            self.hold = dict(self.pos)
-        self._was_holding = holding
         t = self.targets
+        use_hold = {}
         for g in ("R", "L", "N"):
-            want = self.torque[g] if (holding or t is None) else bool(t.flags & FLAG[g])
-            if want and not self.torque[g]:
+            torque, use_hold[g], capture = decide_group(self.groups[g], bool(t.flags & FLAG[g]),
+                                                         bool(t.flags & KEEP[g]), holding)
+            if capture:
                 for i, sid in enumerate(TP.SERVO_IDS):
                     if GROUP[i] == g:
                         self.hold[sid] = self.pos[sid]
-            self.torque[g] = want
+            self.torque[g] = torque
         for i, sid in enumerate(TP.SERVO_IDS):
             g = GROUP[i]
             if not self.torque[g] or sid in self.present_missing:
                 continue
-            goal = self.hold.get(sid, self.pos[sid]) if holding or t is None else self._clamp(sid, t.goals[i])
-            speed = (t.neck_speed if g == "N" else (t.grip_speed if i in (7, 15) else t.arm_speed)) if t else 400
+            hold = use_hold[g] or sid not in self.limits   # a joint without a stored range only ever holds
+            goal = self._hold_goal(sid) if hold else self._clamp(sid, t.goals[i])
+            speed = t.neck_speed if g == "N" else (t.grip_speed if i in (7, 15) else t.arm_speed)
             step = max(speed, 1) * 0.01
             self.pos[sid] = (self.pos[sid] + max(-step, min(step, _wrap(goal - self.pos[sid])))) % 4096
         stop_flags = self._drive(t, holding)
@@ -131,7 +165,7 @@ class FakeTeensy:
             if self.torque[g]:
                 self.flags |= STATE_FLAG[g]
         self.seq += 1
-        st = TP.StateFrame(seq=self.seq, echo=t.seq if t else 0, flags=self.flags,
+        st = TP.StateFrame(seq=self.seq, echo=t.seq, flags=self.flags,
                            present=[TP.NO_REPLY if sid in self.present_missing else int(round(self.pos[sid])) % 4096
                                     for sid in TP.SERVO_IDS], enc=list(self.enc), sonar_cm=list(self.sonar),
                            temp=[35] * 18, volt_dv=121)

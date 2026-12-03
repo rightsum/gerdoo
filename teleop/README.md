@@ -17,7 +17,7 @@ web demo's room (`sim_room.json`); `teleopd serve --robot` drives the real one (
 # Python service
 python3 -m venv teleop/teleopd/.venv
 teleop/teleopd/.venv/bin/pip install numpy pillow trimesh pytest
-cd teleop/teleopd && .venv/bin/python -m pytest -q          # 108 tests
+cd teleop/teleopd && .venv/bin/python -m pytest -q          # 183 tests
 
 # Godot 4.7.2 + export templates + the OpenXR vendors addon 5.2.0 (downloads to ~/.local/share/gerdoo-tools)
 teleop/tools/install_godot_deps.sh
@@ -83,6 +83,10 @@ Someone watches the robot the whole time. Arms stay off (`--arms-robot none`).
 6. `systemctl --user start teleopd`; in the headset press A: the neck follows the head; the Brio picture is pinned
    where the neck pointed. `RT STATUS` on the console shows frames and the loop's longest pass.
 7. Stop: `RT STOP` on the console turns torque off and latches until `RT RESUME`.
+
+`serve --robot` waits up to 3 s (`--ready-timeout`) for the Teensy's first STATE and exits if none comes. After a
+robot link loss every group holds where it is (it is never switched off) until the operator presses X (arms) or
+A (neck) with the link back.
 
 ## Arms on the robot (phase 3)
 

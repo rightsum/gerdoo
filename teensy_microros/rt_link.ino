@@ -14,8 +14,8 @@ const uint32_t RT_READ_TIMEOUT_US = 5000;
 
 bool rtActive = false;
 bool rtLatched = false;                   // RT STOP: frames ignored until RT RESUME
-bool rtWasHolding = false;
 Watchdog rtWatch;
+GroupState rtGroups[3];                   // right arm, left arm, neck: see src/rt/rt_logic.h
 Targets rtT;
 uint8_t rtApplied = 0;                    // torque flags in force (TF_TORQUE_R / TF_TORQUE_L / TF_NECK)
 uint16_t rtArmTorqueSent = 0, rtGripTorqueSent = 0;
@@ -34,6 +34,9 @@ JointLimit rtLim[RT_SERVOS];
 
 int rtGroup(int i) { return i < 8 ? 0 : (i < 16 ? 1 : 2); }  // 0 right arm, 1 left arm, 2 neck
 uint8_t rtGroupFlag(int g) { return g == 0 ? TF_TORQUE_R : (g == 1 ? TF_TORQUE_L : TF_NECK); }
+uint8_t rtKeepFlag(int g) { return g == 0 ? TF_KEEP_R : (g == 1 ? TF_KEEP_L : TF_KEEP_N); }
+int rtGroupFirst(int g) { return g == 0 ? 0 : (g == 1 ? 8 : 16); }
+int rtGroupSize(int g) { return g == 2 ? 2 : 8; }
 bool rtIsGrip(int i) { return i == 7 || i == 15; }
 
 void rtLoadLimits() {
@@ -47,9 +50,11 @@ void rtLoadLimits() {
 void rtStart() {
   rtActive = true;
   rtLoadLimits();
-  rtApplied = (armBySide('R')->torque ? TF_TORQUE_R : 0) | (armBySide('L')->torque ? TF_TORQUE_L : 0);
+  // Console torque is inherited, not owned: those groups are held until the host asks for them (never dropped).
+  bool armOn[2] = {armBySide('R')->torque, armBySide('L')->torque};
+  for (int g = 0; g < 3; g++) rtGroups[g] = {g < 2 ? armOn[g] : false, false, false};
+  rtApplied = (armOn[0] ? TF_TORQUE_R : 0) | (armOn[1] ? TF_TORQUE_L : 0);
   rtArmTorqueSent = rtGripTorqueSent = 0;
-  rtWasHolding = false;
   Serial.println("RT start");
 }
 
@@ -85,9 +90,19 @@ void rtReadAll() {
   uint8_t buf[400];
   size_t got = 0;
   const size_t want = n + RT_SERVOS * (6 + STS_PRESENT_LEN);  // the adapter may echo the request
+  const size_t replies = RT_SERVOS * (6 + STS_PRESENT_LEN);
+  size_t nextCheck = replies;
   elapsedMicros t;
   while (t < RT_READ_TIMEOUT_US && got < want && got < sizeof(buf)) {
-    if (s.available()) buf[got++] = s.read();
+    if (!s.available()) continue;
+    buf[got++] = s.read();
+    if (got >= nextCheck) {                       // the adapter may not echo: stop once all 18 replies are in
+      nextCheck = got + 6 + STS_PRESENT_LEN;
+      bool all = true;
+      ServoStatus probe;
+      for (int i = 0; i < RT_SERVOS && all; i++) all = parse_present_block(buf, got, RT_SERVO_IDS[i], &probe);
+      if (all) break;
+    }
   }
   for (int i = 0; i < RT_SERVOS; i++) {
     ServoStatus st;
@@ -113,7 +128,6 @@ void rtSetGroupTorque(int g, bool on) {
       }
       armWriteGoal(s, id, rtPos[i], RT_DEFAULT_SPEED);   // goal = present first: torque on never jumps
       armSetTorque(s, id, true);
-      rtHold[i] = (int16_t)rt_mod4096(rtPos[i]);
     } else {
       armSetTorque(s, id, false);
     }
@@ -136,18 +150,16 @@ void rtWriteTorqueLimits() {
 void rtTick() {
   rtReadAll();
   bool holding = rtWatch.holding(millis());
-  if (holding && !rtWasHolding) {                 // capture once: re-commanding "present" every tick would sag
-    for (int i = 0; i < RT_SERVOS; i++) if (rtPosOk[i]) rtHold[i] = (int16_t)rt_mod4096(rtPos[i]);
-  }
-  rtWasHolding = holding;
-  uint8_t want = holding ? rtApplied : (rtT.flags & (TF_TORQUE_R | TF_TORQUE_L | TF_NECK));
+  bool useHold[3];
   for (int g = 0; g < 3; g++) {
-    uint8_t f = rtGroupFlag(g);
-    if ((want & f) != (rtApplied & f)) {
-      rtSetGroupTorque(g, want & f);
-      rtApplied ^= f;
-    }
+    bool was = rtGroups[g].applied;
+    GroupStep st = decide_group(rtGroups[g], rtT.flags & rtGroupFlag(g), rtT.flags & rtKeepFlag(g), holding);
+    if (st.torque != was) rtSetGroupTorque(g, st.torque);
+    if (st.capture) capture_hold(rtPos, rtHold, rtGroupFirst(g), rtGroupSize(g));
+    useHold[g] = st.use_hold;
   }
+  rtApplied = 0;
+  for (int g = 0; g < 3; g++) if (rtGroups[g].applied) rtApplied |= rtGroupFlag(g);
   if (!holding) rtWriteTorqueLimits();
   rtDriveTick(holding);
 
@@ -160,7 +172,9 @@ void rtTick() {
     if (!(rtApplied & rtGroupFlag(rtGroup(i)))) continue;
     if (!rtPosOk[i]) { busError = true; continue; }
     int16_t present = (int16_t)rt_mod4096(rtPos[i]);
-    int16_t goal = holding ? rtHold[i] : clamp_goal(rtT.goals[i], rtLim[i], present, RT_MAX_STEP);
+    bool hold = useHold[rtGroup(i)] || !rtLim[i].known;   // a joint without a stored range only ever holds
+    int16_t goal = hold ? hold_goal(rtHold[i], rtLim[i], present, RT_MAX_STEP)
+                        : clamp_goal(rtT.goals[i], rtLim[i], present, RT_MAX_STEP);
     int32_t target;
     if (!display_to_multiturn(rtPos[i], goal, &target)) continue;
     uint16_t sp = rtGroup(i) == 2 ? rtT.neck_speed : (rtIsGrip(i) ? rtT.grip_speed : rtT.arm_speed);
@@ -209,7 +223,7 @@ void rtUpdate() {
 // Console: everything that moves or reconfigures servos is refused while realtime runs; reads still work.
 bool rtRefuses(const char *c) {
   if (!rtActive) return false;
-  if (strncmp(c, "ARM ", 4) == 0) return strstr(c, " STATE") == nullptr;
+  if (strncmp(c, "ARM ", 4) == 0) return strstr(c, " STATE") == nullptr && strstr(c, " TORQUE OFF") == nullptr;
   const char *motion[] = {"SERVO ", "JOINT TEST", "BUS WRITE", "BUS SETID", "NECK RANGE"};
   for (const char *m : motion) if (strncmp(c, m, strlen(m)) == 0) return true;
   return strncmp(c, "MOTOR ", 6) == 0 && strcmp(c, "MOTOR STOP") != 0;
@@ -217,7 +231,12 @@ bool rtRefuses(const char *c) {
 
 void rtStop() {
   rtWheelsOff();
-  for (int g = 0; g < 3; g++) rtSetGroupTorque(g, false);
+  HardwareSerial &s = *armBus();
+  const uint8_t off[] = {0xFF, 0xFF, 0xFE, 0x04, 0x03, STS_REG_TORQUE_ENABLE, 0x00, 0xD2};  // broadcast: all at once
+  s.write(off, sizeof(off));
+  s.flush();
+  for (int g : {2, 0, 1}) rtSetGroupTorque(g, false);       // then each one, neck first, to read it back
+  for (int g = 0; g < 3; g++) rtGroups[g] = {false, false, false};
   rtApplied = 0;
   rtActive = false;
   rtLatched = true;

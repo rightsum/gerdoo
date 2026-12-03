@@ -106,6 +106,7 @@ from dataclasses import dataclass, field  # noqa: E402
 SERVO_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 21, 22]
 NO_REPLY = 0x7FFF
 TF_TORQUE_R, TF_TORQUE_L, TF_NECK, TF_DRIVE = 1, 2, 4, 8
+TF_KEEP_R, TF_KEEP_L, TF_KEEP_N = 16, 32, 64   # change nothing in that group, hold its captured pose
 SF_ACTIVE, SF_HOLDING, SF_BUS_ERROR, SF_STOP_FRONT, SF_STOP_BACK, SF_TORQUE_R, SF_TORQUE_L, SF_NECK_TORQUE = (
     1, 2, 4, 8, 16, 32, 64, 128)
 

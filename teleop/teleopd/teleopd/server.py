@@ -85,6 +85,7 @@ class TeleopCore:
         self.prev_ctrl_pos = {s: None for s in SIDES}
         self.ctrl_speed = {s: 0.0 for s in SIDES}
         self.neck_target = (0.0, 0.0)
+        self.neck_latched = False   # a held neck keeps the pose it had when the hold began (never chases its own sag)
         self.drive_cmd = (0.0, 0.0)
         self.prev_mode = Mode.LIMP
         self.tick_n = 0
@@ -257,11 +258,14 @@ class TeleopCore:
         nc = NeckConfig()
         if o.neck == NeckCmd.FOLLOW and c is not None and head_ok:
             self.neck_target = head_to_neck(c.head_quat, self.frame, self.neck_target, dt, nc)
+            self.neck_latched = False
         elif o.neck == NeckCmd.FORWARD:
             step = nc.max_rate * dt
             self.neck_target = tuple(float(v - np.clip(v, -step, step)) for v in self.neck_target)
-        else:
-            self.neck_target = tuple(rs.neck)
+            self.neck_latched = False
+        elif not self.neck_latched:
+            self.neck_target = tuple(float(v) for v in rs.neck)
+            self.neck_latched = True
 
         # drive
         if o.drive_allowed and c is not None and robot_ok:
@@ -276,7 +280,8 @@ class TeleopCore:
         self.backend.apply(Targets(arm_q=arm_q, grip=dict(self.grip_target), torque=torque, neck=self.neck_target,
                                    drive=(assist.v, assist.w), max_joint_speed=joint_speed,
                                    grip_force_cap=self.settings[3], strength=self.settings[4],
-                                   neck_speed=cfg.neck_speed, rearm=bool(edges & (P.B_X | P.B_A))), dt)
+                                   neck_speed=cfg.neck_speed, rearm_arms=bool(edges & P.B_X),
+                                   rearm_neck=bool(edges & P.B_A)), dt)
 
         out: list[tuple[bytes, tuple]] = []
         if self.client_ip is None:

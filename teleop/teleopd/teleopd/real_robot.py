@@ -1,7 +1,12 @@
 """RealRobot: the RobotBackend over the Teensy's realtime link (TARGETS out, STATE in, 100 Hz).
 
-After a link loss, torque is masked until the operator re-arms (X or A, Targets.rearm) or asks for that group to be
-off: a rebooted Teensy reports torque off, and turning it back on at a pose captured before the drop would jump.
+Nothing this side sends may drop or jump a servo group it does not know the state of. A group is sent "keep" (the
+Teensy changes nothing and holds its captured pose) when:
+- no STATE has arrived yet (a teleopd restart: the Teensy may be holding arms out);
+- the link was lost: masked until the operator re-arms with the link up (X: arms, A: neck), because a rebooted Teensy
+  reports torque off and turning it back on at a pose from before the drop would jump, and a fold that was masked
+  must not end in a limp drop either;
+- the Teensy reports the group torqued but this teleopd never asked for it (console torque, or a previous teleopd).
 """
 from __future__ import annotations
 
@@ -73,6 +78,7 @@ class RealRobot:
         self.t_last = -1e9
         self.neck_hist: deque = deque(maxlen=400)
         self.allowed = {"R": True, "L": True, "N": True}
+        self.owned = {"R": False, "L": False, "N": False}
         self.goals: list[int | None] = [None] * 18
         self.rad: dict[str, float] = {}
         self.seq = 0
@@ -81,6 +87,26 @@ class RealRobot:
     @property
     def link_ok(self) -> bool:
         return self.clock() - self.t_last < LINK_TIMEOUT
+
+    @property
+    def ready(self) -> bool:
+        return self.last is not None
+
+    def wait_ready(self, timeout: float, sleep=time.sleep) -> bool:
+        """Send keep-everything frames until the first STATE arrives (it starts the Teensy's realtime mode)."""
+        t_end = self.clock() + timeout
+        while not self.ready and self.clock() < t_end:
+            self._send_keep_all()
+            sleep(0.01)
+            self._poll()
+        return self.ready
+
+    def _send_keep_all(self) -> None:
+        self.seq = (self.seq + 1) & 0xFFFF
+        frame = TP.TargetsFrame(seq=self.seq, flags=TP.TF_KEEP_R | TP.TF_KEEP_L | TP.TF_KEEP_N,
+                                goals=[2048 if g is None else int(g) for g in self.goals], arm_speed=1, grip_speed=1,
+                                neck_speed=1, arm_torque=0, grip_torque=0, drive_v=0, drive_w=0)
+        self.tx.write(TP.wrap(frame.pack()))
 
     def _poll(self) -> None:
         for p in self.deframer.feed(self.tx.read()):
@@ -124,17 +150,19 @@ class RealRobot:
 
     def apply(self, t: Targets, dt: float) -> None:
         self._poll()
+        if not self.ready:
+            self._send_keep_all()
+            return
         link = self.link_ok
         if self._had_link and not link:
             self.allowed = {"R": False, "L": False, "N": False}
         self._had_link = link
-        if t.rearm:
-            self.allowed = {"R": True, "L": True, "N": True}
+        if link and t.rearm_arms:
+            self.allowed["R"] = self.allowed["L"] = True
+        if link and t.rearm_neck:
+            self.allowed["N"] = True
         request = {g: bool(g in self.arms and t.torque.get(g) and self._calibrated(g)) for g in ("R", "L")}
         request["N"] = bool(self.neck and t.neck is not None and self._calibrated("N"))
-        for g, want in request.items():
-            if not want:
-                self.allowed[g] = True  # an explicit "off" re-arms that group
         for i, sid in enumerate(TP.SERVO_IDS):
             joint, g = JOINT_FOR_ID[sid], GROUP[i]
             rad = None
@@ -151,9 +179,15 @@ class RealRobot:
             elif self.goals[i] is None:
                 self.goals[i] = self.last.present[i] if self.last and self.last.present[i] != TP.NO_REPLY else 2048
         flags = 0
-        for g, f in (("R", TP.TF_TORQUE_R), ("L", TP.TF_TORQUE_L), ("N", TP.TF_NECK)):
-            if request[g] and self.allowed[g]:
+        reported = self.last.flags
+        for g, f, keep, sf in (("R", TP.TF_TORQUE_R, TP.TF_KEEP_R, TP.SF_TORQUE_R),
+                               ("L", TP.TF_TORQUE_L, TP.TF_KEEP_L, TP.SF_TORQUE_L),
+                               ("N", TP.TF_NECK, TP.TF_KEEP_N, TP.SF_NECK_TORQUE)):
+            if not self.allowed[g] or (not self.owned[g] and not request[g] and reported & sf):
+                flags |= keep
+            elif request[g]:
                 flags |= f
+                self.owned[g] = True
         if self.drive:
             flags |= TP.TF_DRIVE
 

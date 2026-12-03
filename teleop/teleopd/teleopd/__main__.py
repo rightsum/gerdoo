@@ -71,6 +71,10 @@ def _serve_robot(a) -> int:
     arms = {"none": (), "right": ("R",), "both": ("L", "R")}[a.arms_robot]
     rig = Rig.load()
     robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=arms, neck=True, drive=a.drive)
+    if not robot.wait_ready(a.ready_timeout):   # the core reads the Teensy's torque state to pick HOLD or LIMP
+        print(f"teleopd: no STATE from the Teensy on {a.teensy} within {a.ready_timeout:g} s "
+              "(is it flashed with the realtime firmware and on the -if04 port?)", file=sys.stderr)
+        return 2
     cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms or ("R",), video_delay_s=0.0,
                        max_joint_speed_cap_dps=a.speed_cap)
     camera = None
@@ -204,6 +208,7 @@ def main(argv=None) -> int:
     s.add_argument("--arms-robot", choices=("none", "right", "both"), default="none")
     s.add_argument("--speed-cap", type=float, default=45.0, help="deg/s cap on arm joints (real robot)")
     s.add_argument("--drive", action="store_true", help="let the wheels run (needs cal-drive and DRIVE CAL)")
+    s.add_argument("--ready-timeout", type=float, default=3.0, help="s to wait for the Teensy's first STATE")
     s.add_argument("--bind", default="0.0.0.0")
     s.add_argument("--port", type=int, default=47100)
     s.add_argument("--arms", choices=("both", "right"), default="both")

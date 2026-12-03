@@ -10,6 +10,7 @@
 #include "src/rt/sts.h"
 #include "src/rt/frames.h"
 #include "src/rt/drive.h"
+#include "src/rt/rt_logic.h"
 
 static std::vector<uint8_t> file_bytes(const char *path) {
   std::ifstream f(path, std::ios::binary);
@@ -85,12 +86,13 @@ TEST(unknown_limit_holds) {
   CHECK_EQ(clamp_goal(3000, lim, 1234, 60), 1234);
 }
 
-TEST(step_limit_across_the_seam) {
-  JointLimit lim{false, 0, 0};
+TEST(known_limits_are_linear_not_wrapped) {
+  // A +/-90 deg pan range around 2048 spans 2048 steps: the short way round would leave the range (review I4).
+  JointLimit pan{true, 1024, 3072};
+  CHECK_EQ(clamp_goal(3072, pan, 1024, 60), 1084);   // up through the range, not round the back
+  CHECK_EQ(clamp_goal(1024, pan, 3072, 60), 3012);
   JointLimit any{true, 0, 4095};
-  CHECK_EQ(clamp_goal(5, any, 4090, 60), 5);        // 11 steps forward over the seam, not 4085 back
-  CHECK_EQ(clamp_goal(100, any, 4086, 60), 50);     // 110 forward, limited to 60: 4086 + 60 = 4146 -> 50
-  (void)lim;
+  CHECK_EQ(clamp_goal(5, any, 4090, 60), 4030);      // a full-turn range is a wall at the seam
 }
 
 TEST(seam_conversion) {
@@ -252,6 +254,54 @@ TEST(ramp_limits_change) {
   CHECK_EQ(ramp(0, 300, 5), 5);
   CHECK_EQ(ramp(298, 300, 5), 300);
   CHECK_EQ(ramp(100, -100, 5), 95);
+}
+
+TEST(keep_bits_in_targets) {
+  CHECK_EQ(TF_KEEP_R, 16);
+  CHECK_EQ(TF_KEEP_L, 32);
+  CHECK_EQ(TF_KEEP_N, 64);
+}
+
+TEST(decide_host_turns_on_and_off_its_own_group) {
+  GroupState g{};
+  GroupStep st = decide_group(g, /*req*/ true, /*keep*/ false, /*holding*/ false);
+  CHECK(st.torque && !st.use_hold && g.host_owned);
+  st = decide_group(g, false, false, false);
+  CHECK(!st.torque);                                 // the host switched it on, so it may switch it off
+}
+
+TEST(decide_never_drops_a_group_the_host_never_owned) {
+  GroupState g{};
+  g.applied = true;                                  // torqued from the console before realtime started (review I1)
+  GroupStep st = decide_group(g, false, false, false);
+  CHECK(st.torque && st.use_hold);
+}
+
+TEST(decide_keep_and_holding_change_nothing) {
+  GroupState g{};
+  g.applied = true; g.host_owned = true;
+  GroupStep st = decide_group(g, false, true, false);  // keep: masked by the host after a link gap (review C1)
+  CHECK(st.torque && st.use_hold);
+  GroupState h{};
+  st = decide_group(h, true, false, true);           // watchdog hold: no torque change, even to on
+  CHECK(!st.torque);
+}
+
+TEST(hold_capture_uses_last_good_position) {
+  int32_t pos[2] = {2100, 1500};
+  bool ok[2] = {true, false};                        // servo 1 missed this tick's reply (review C3)
+  int16_t hold[2] = {0, 0};
+  capture_hold(pos, hold, 0, 2);
+  CHECK_EQ(hold[0], 2100);
+  CHECK_EQ(hold[1], 1500);                           // last good reading, not left at 0
+  (void)ok;
+}
+
+TEST(hold_goal_is_step_limited) {
+  JointLimit lim{true, 1000, 3000};
+  CHECK_EQ(hold_goal(2500, lim, 2000, 60), 2060);    // even a hold goal moves at most 60 steps a tick
+  JointLimit unknown{false, 0, 4095};
+  CHECK_EQ(hold_goal(2500, unknown, 2000, 60), 2060);
 }
 
 int main() { return run_all_tests(); }

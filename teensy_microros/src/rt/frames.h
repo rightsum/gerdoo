@@ -10,6 +10,9 @@ const size_t RT_TARGETS_SIZE = 54;
 const size_t RT_STATE_SIZE = 95;
 const int16_t RT_NO_REPLY = 0x7FFF;
 const uint8_t TF_TORQUE_R = 1, TF_TORQUE_L = 2, TF_NECK = 4, TF_DRIVE = 8;
+// Keep: change nothing for that group (no torque change, hold its captured pose). The host sends it before it has
+// seen a STATE, after a link gap, and for a group torqued from the console that it never asked for.
+const uint8_t TF_KEEP_R = 16, TF_KEEP_L = 32, TF_KEEP_N = 64;
 const uint8_t SF_ACTIVE = 1, SF_HOLDING = 2, SF_BUS_ERROR = 4, SF_STOP_FRONT = 8, SF_STOP_BACK = 16,
               SF_TORQUE_R = 32, SF_TORQUE_L = 64, SF_NECK_TORQUE = 128;
 

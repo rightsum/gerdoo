@@ -53,6 +53,7 @@
 #include "src/rt/safety.h"
 #include "src/rt/sts.h"
 #include "src/rt/drive.h"
+#include "src/rt/rt_logic.h"
 #include <EEPROM.h>
 #include <micro_ros_arduino.h>
 
@@ -1578,6 +1579,11 @@ void motorCommand(const char *rest) {
 }
 
 void handleCommand(char *cmd) {
+  size_t n = strlen(cmd);
+  while (n > 0 && (cmd[n - 1] == '\r' || cmd[n - 1] == ' ')) cmd[--n] = '\0';
+  if (n == 0) return;
+  // The panel's Release (ARM x TORQUE OFF) is the bystander stop: during realtime it stops everything, limp.
+  if (rtIsActive() && strncmp(cmd, "ARM ", 4) == 0 && strstr(cmd, " TORQUE OFF")) { rtStop(); return; }
   if (rtRefuses(cmd)) {
     Serial.print(cmd);
     Serial.println(" refused: realtime mode active");
@@ -1589,9 +1595,6 @@ void handleCommand(char *cmd) {
   if (strncmp(cmd, "NECK RANGE ", 11) == 0) { neckRangeCmd(cmd + 11); return; }
   if (strcmp(cmd, "DRIVE CAL") == 0)        { driveCalCmd("");      return; }
   if (strncmp(cmd, "DRIVE CAL ", 10) == 0)  { driveCalCmd(cmd + 10); return; }
-  size_t n = strlen(cmd);
-  while (n > 0 && (cmd[n - 1] == '\r' || cmd[n - 1] == ' ')) cmd[--n] = '\0';
-  if (n == 0) return;
 
   if (strcmp(cmd, "PING") == 0) {
     Serial.print("PONG ");  Serial.println(millis());

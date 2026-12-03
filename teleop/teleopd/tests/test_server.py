@@ -340,12 +340,13 @@ def test_x_press_sends_rearm(rig, world):
     b = LinkyBackend(s.robot)
     s.core.backend = b
     s.run(0.2)
-    seen = []
+    arms, neck = [], []
     s.hs.hold(P.B_X)
     for _ in range(5):
         s.run(0.01)
-        seen.append(b.last_targets.rearm)
-    assert any(seen)
+        arms.append(b.last_targets.rearm_arms)
+        neck.append(b.last_targets.rearm_neck)
+    assert any(arms) and not any(neck)
 
 
 def test_speed_cap_overrides_the_menu(rig, world):
@@ -364,3 +365,32 @@ def test_speed_cap_overrides_the_menu(rig, world):
         speeds.append(b.last_targets.max_joint_speed)
     assert max(speeds) <= np.radians(45.0) + 1e-9
     assert s.core.settings[2] == 270.0
+
+
+def test_neck_hold_target_is_latched(rig, world):
+    """Phase 2 review I5: a held neck keeps one target; it must not chase its own sag."""
+    s = Sim(rig, world)
+    b = LinkyBackend(s.robot)
+    s.core.backend = b
+    s.run(0.2)
+    first = b.last_targets.neck
+    s.robot.neck = s.robot.neck + 0.05      # the head sags a little
+    s.run(0.2)
+    assert b.last_targets.neck == first
+
+
+def test_neck_hold_while_head_untracked_is_latched(rig, world):
+    """Phase 2 review I5: following with the head untracked holds one pose too."""
+    s = Sim(rig, world)
+    b = LinkyBackend(s.robot)
+    s.core.backend = b
+    s.run(0.2)
+    s.press(P.B_A)
+    s.run(0.2)
+    assert s.hs.last.neck_follow == 1
+    s.hs.c.flags &= ~P.F_HEAD
+    s.run(0.05)
+    first = b.last_targets.neck
+    s.robot.neck = s.robot.neck + 0.05
+    s.run(0.2)
+    assert b.last_targets.neck == first

@@ -68,3 +68,11 @@ def test_cal_arm_from_a_state_line(tmp_path):
                         "--state-line", line, "--file", str(p)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "L_j1" in r.stdout and Calibration.load(p).has("L_gripper")
+
+
+def test_cli_robot_waits_for_the_teensy(tmp_path):
+    """Phase 2 review C2: the core is only built after the first STATE; no Teensy, a clear error, no server."""
+    r = subprocess.run([sys.executable, "-m", "teleopd", "serve", "--robot", "--teensy", str(tmp_path / "no-port"),
+                        "--ready-timeout", "0.3", "--key-file", str(tmp_path / "k")],
+                       capture_output=True, text=True, timeout=20)
+    assert r.returncode == 2 and "no STATE from the Teensy" in r.stderr
