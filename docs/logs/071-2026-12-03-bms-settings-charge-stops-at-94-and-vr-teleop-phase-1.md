@@ -1,0 +1,113 @@
+# 071 — BMS settings final, why the charge stops at 94 %, and VR teleoperation from a Quest 3S (design + phase 1 in the simulator)
+
+| | |
+|---|---|
+| **Date** | 2026-12-03 |
+| **Type** | Bring-up + design decision + build |
+| **Status** | ✅ BMS settings set in the app and verified read-only over Bluetooth · ✅ "Stops at 94 %" explained (charger, not BMS) · ✅ Teaser v2 rendered · ✅ VR teleop design approved · ✅ Phase 1 built and tested in the simulator (Python 108 tests, GDScript 43) · ⏳ In-headset run waits for "Allow USB debugging" on the Quest · ⏳ Phases 2–6 |
+| **Severity** | Low |
+
+---
+
+Follows [070](070-2026-12-02-bms-over-bluetooth-fuse-box-wired-first-charge.md).
+
+## 1. The morning charge and the final BMS settings
+
+- Plugged in about 08:25. The IP2365 held the cells at 4.12–4.13 V with about 1.1 A still flowing (constant-voltage
+  phase); unplugged by 10:17. At rest the cells read 4.113 / 4.116 / 4.114 V.
+- The user set the BMS in the Daly app; every value was read back over Bluetooth with read-only Modbus (function 03,
+  no password sent, no writes). Final values:
+
+| Setting | Alarm | Cutoff |
+|---|---|---|
+| Capacity / type / strings / temperature probes | 8.0 Ah, NCM, 3S, 2 | |
+| Cell over / under voltage | 4.15 / 2.80 V | 4.25 / 2.70 V |
+| Pack over / under voltage | 12.4 / 8.5 V | **12.7** (the user's choice) / 8.2 V |
+| Charge / discharge current | 4 / 24 A | 5 / 30 A |
+| Charge temperature | 5–35 °C | 0–45 °C |
+| Discharge temperature | −15–55 °C | −20–60 °C |
+| Cell difference | 500 mV | 300 mV |
+| Balancing | starts at 3900 mV, difference 50 mV | |
+
+- **Register map of the settings block** (K-series, confirmed against the NovaPrime18 Daly BLE web app's research):
+  0x80 capacity (0.1 Ah) · 0x81 cell reference voltage (mV, used for the SOC estimate) · 0x82 type (1 = NCM) ·
+  0x83 strings · 0x86 NTC count · 0x8A sleep (s) · 0x8B/0x8C cell OV alarm/cutoff (mV) · 0x8D/0x8E cell UV ·
+  0x8F/0x90 pack OV (0.1 V) · 0x91/0x92 pack UV · 0x93/0x94 charge over-current, stored 30000 − 10·A ·
+  0x95/0x96 discharge over-current, stored 30000 + 10·A · 0x97–0x9E temperatures (°C + 40) · 0x9F/0xA0 cell
+  difference (mV) · 0xA1/0xA2 temperature difference · 0xA3/0xA4 balance start / difference · 0xA5/0xA6 charge /
+  discharge MOS switches · 0xA7 the SOC the app sets (0.1 %) · 0xA8 fan-on temperature. Live data: register 58 holds
+  the level-1 alarm bits (an earlier "not alarms" reading was wrong). On this unit the current is **positive while
+  charging**. The 0 % / 100 % calibration points in the app are not stored by this firmware.
+- **Takeaway for the battery-rules design:** the BMS calls the pack full at about 4.125 V per cell under current, so
+  the backup "full" rule must use max cell ≥ 4.10 V, not 4.15 V.
+
+## 2. "It stopped charging at 94 %"
+
+Not the BMS: charge MOS on, no alarms, 12.28 V, cells 4.095 V, 26 °C. The IP2365 on its 3S pad puts out **12.4 V**
+open-circuit (log 070), which is 4.13 V per cell; it charges to that, tapers and stops. Resting at about 4.10 V, a
+Samsung 40T is 90–94 % full, so the app's 94 % is honest. Plugging in again does nothing until the pack drops further.
+Good for cycle life (roughly twice the cycles of 4.2 V), at a cost of about 0.5 Ah of 8 Ah, and it stays under the
+12.4 V pack warning.
+
+## 3. Teaser v2
+
+Rebuilt from the real Fusion parts (388 bodies exported read-only) and rendered: 64.4 s, 1080p30. Arms credited to
+ElRobot by NormaCore. The user's notes drove it: real design, camera on each hand, "built for training VLA / VLM",
+up to 300 g, the reactor heart, no hands overhead, servo specs, battery, Jetson, mic ring, neck, touchscreen, VR.
+
+## 4. VR teleoperation: the design
+
+The user wants to drive Gerdoo from a Meta Quest 3S: the head camera fills the view and the neck follows the head;
+X starts arms mode (match two rings, then the arms follow the hands; squeeze = proportional grip); the sticks drive;
+warnings from the ultrasonics and the LiDAR while moving; menus on the left; record training data from day one; the
+web control panel is retired afterwards. Responsiveness first: the user chose a **native app with a direct link**
+over a browser page. Mockup in Claude Design; design in
+`docs/superpowers/specs/2026-12-03-vr-teleop-quest-native-design.md` (approved). Research that shaped it: the
+NimbRo / ANA Avatar XPRIZE trick (draw each camera frame where the neck pointed when it was taken, so head turns are
+instant), Reachy 2 and LeRobot's engage safety (match a start pose, slow ramp, never jump), XLeRobot (closest
+project: Quest + Feetech arms + mobile base, no head tracking).
+
+The user's answers on safety: unattended hold 2 min (or a servo at 60 °C) then fold and go limp; battery `low` mid-
+session: warn, 60 s, fold; arms always follow while X is on; nothing deployed to the robot until it is reassembled.
+
+## 5. Phase 1: the app and a simulated Gerdoo
+
+Built on branch `feat/vr-teleop` (local commits only), plan
+`docs/superpowers/plans/2026-12-03-vr-teleop-phase1-app-and-sim.md`:
+
+- `teleop/teleopd` (Python): rig and FK from the URDF, IK (damped least squares with an analytic Jacobian and the
+  teaser's elbow cap), neck/arm/grip/drive mapping, the mode state machine (engage, holds, emergency, battery),
+  drive assist, an authenticated UDP protocol (HMAC, server nonces, one session at a time), a simulated robot in the
+  web demo's room (sonar and LiDAR traced through it), the 100 Hz server and a CLI.
+- `teleop/quest-app` (Godot 4.7.2 + OpenXR, Meta vendor plugin 5.2.0): link, input, the pinned head patch, the sim
+  cameras (the room and the full-size robot rendered from the head and wrist cameras), the robot twin, the HUD from
+  the mockup (pills, notifications, menu list, neck/drive/arms cards, LiDAR strip, hints), arms mode (rings with
+  hints, stepper, wrist views with grip meters), driving warnings (edge glow, banner, top-down view, beeps, buzz),
+  the menu with a laser pointer and settings sync.
+- Verified: 108 Python tests, 43 GDScript tests (headless), golden packets byte-equal across the two languages,
+  FK equal to 1 mm, and desktop runs of the app against the sim (screenshots of look mode, matching, following,
+  driving into a wall, the menu). The APK builds headless (94 MB debug).
+
+### Wrong turns
+
+- Godot tests hung after OpenXR found no runtime on the Mac: run them with `--xr-mode off` (`run_tests.sh`).
+- The app sent nothing: exported node references in a hand-written `.tscn` need `node_paths=PackedStringArray(...)`
+  on the node header, otherwise they load as null. Found with the desktop screenshot mode.
+- HUD panels laid out at twice their size: anchors picked up the Mac's HiDPI scale; explicit pixel sizes fixed it.
+- IK reached only 53 % of random full poses from one far seed (local minima, joint limits), 98 % warm-started.
+  Teleop always warm-starts; the engage pose is solved from the folded pose and is reachable.
+- The rings sat at the operator's chin, because the robot's grippers at ready are only 18 cm ahead of its camera:
+  the rings now carry a comfort offset (15 cm forward, 15 cm down). The mapping is relative, so only the starting
+  hand position moves.
+
+### Findings for the user
+
+- With the neck's −15° tilt limit, the head camera cannot see the grippers in the ready pose (about 50° below its
+  horizon); manipulation relies on the wrist cameras. More tilt range or a ready pose further forward would fix it.
+- The Quest shows up on USB but "unauthorized": accept "Allow USB debugging" in the headset to install the app.
+
+## Next
+
+Phase 2 (Teensy realtime mode, STS3215 neck, real head video), 3 (calibration, arms), 4 (wheels, sonar stop on the
+Teensy), 5 (recording, LeRobot v3), 6 (menu proxies, pairing on the robot's screen, bystander stop): code and tests
+only until the robot is reassembled and powered on.
