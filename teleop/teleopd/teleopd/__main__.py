@@ -146,6 +146,25 @@ def _cal_arm(a) -> int:
     return 0
 
 
+def _watch(a) -> int:
+    from .calibration import Calibration
+    from .kinematics import Rig
+    from .real_robot import RealRobot, SerialTransport
+    from .watch import describe, idle_targets
+    import time
+    rig = Rig.load()
+    robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=(), neck=False)
+    end = time.monotonic() + a.seconds
+    last = 0.0
+    while time.monotonic() < end:
+        robot.apply(idle_targets(), 0.01)
+        time.sleep(0.01)
+        if time.monotonic() - last >= 0.2:
+            last = time.monotonic()
+            print(" | ".join(describe(robot, rig)) if robot.link_ok else "no STATE from the Teensy", flush=True)
+    return 0
+
+
 def _fixtures(_a) -> int:
     from .fixtures import FIXTURE_DIR, write_fixtures
     write_fixtures()
@@ -192,6 +211,10 @@ def main(argv=None) -> int:
     ca.add_argument("--console", default=None, help="/dev/serial/by-id/...-if00")
     ca.add_argument("--file", default=None)
     ca.set_defaults(fn=_cal_arm)
+    wa = sub.add_parser("watch")
+    wa.add_argument("--teensy", required=True)
+    wa.add_argument("--seconds", type=float, default=60.0)
+    wa.set_defaults(fn=_watch)
     f = sub.add_parser("fixtures")
     f.set_defaults(fn=_fixtures)
     a = p.parse_args(argv)
