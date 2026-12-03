@@ -42,8 +42,10 @@ def test_state_offsets():
     assert b[215] == len(s.note.encode())
     assert math.isclose(struct.unpack_from("<f", b, 224)[0], s.base_yaw, rel_tol=1e-6)
     assert struct.unpack_from("<H", b, 228)[0] == s.note_id
-    assert b[230:230 + b[215]].decode() == s.note
-    assert len(b) == 230 + b[215] + 16
+    assert b[230] == s.rec_state and b[231] == s.rec_task and struct.unpack_from("<H", b, 232)[0] == s.rec_saved
+    assert math.isclose(struct.unpack_from("<f", b, 234)[0], s.rec_seconds, rel_tol=1e-6) and b[238] == s.rec_saving
+    assert b[239:239 + b[215]].decode() == s.note
+    assert len(b) == 239 + b[215] + 16
 
 
 def test_bad_hmac_raises():
@@ -131,3 +133,24 @@ def test_fixtures_stable(tmp_path):
     write_fixtures(tmp_path)
     for f in sorted(Path(FIXTURE_DIR).glob("*")):
         assert (tmp_path / f.name).read_bytes() == f.read_bytes(), f.name
+
+
+def test_state_carries_recording():
+    s = sample_state()
+    back = P.unpack_state(P.pack_state(s, K), K)
+    assert (back.rec_state, back.rec_task, back.rec_saved, back.rec_saving) == (1, 2, 17, 1)
+    assert back.rec_seconds == pytest.approx(12.5)
+
+
+def test_tasks_roundtrip_and_limits():
+    t = P.TasksPacket(seq=3, dataset="gerdoo-robot", tasks=["pick up the cube", "ö" * 60] + [f"t{i}" for i in range(40)])
+    back = P.unpack_tasks(P.pack_tasks(t, K), K)
+    assert back.seq == 3 and back.dataset == "gerdoo-robot" and back.tasks[0] == "pick up the cube"
+    assert len(back.tasks) == 32 and len(back.tasks[1].encode()) <= 80   # cut on a character, never mid-UTF-8
+    with pytest.raises(P.AuthError):
+        P.unpack_tasks(P.pack_tasks(t, K)[:-1] + b"x", K)
+
+
+def test_recording_bits_and_task_setting():
+    assert P.B_SAVE == 512 and P.B_DISCARD == 1024
+    assert P.SETTING_RANGES[7] == (0.0, 31.0)

@@ -3,7 +3,7 @@
 class_name GProto
 extends RefCounted
 
-const STATE_FIXED := 230
+const STATE_FIXED := 239
 const FRAG_HEADER := 32
 
 
@@ -101,10 +101,39 @@ static func unpack_state(b: PackedByteArray, key: PackedByteArray) -> Dictionary
 	d.base_y = s.get_float()
 	d.base_yaw = s.get_float()
 	d.note_id = s.get_u16()
+	d.rec_state = s.get_u8()
+	d.rec_task = s.get_u8()
+	d.rec_saved = s.get_u16()
+	d.rec_seconds = s.get_float()
+	d.rec_saving = s.get_u8()
 	if body.size() != STATE_FIXED + note_len:
 		return {}
 	d.note = body.slice(STATE_FIXED, STATE_FIXED + note_len).get_string_from_utf8()
 	return d
+
+
+## The recording task list (teleopd sends it once a second): {seq, dataset, tasks: Array[String]}.
+static func unpack_tasks(b: PackedByteArray, key: PackedByteArray) -> Dictionary:
+	var body := _body(b, key, "GDT1", 10)
+	if body.is_empty():
+		return {}
+	var s := _buf(body)
+	s.seek(4)
+	var seq := s.get_u32()
+	var n := s.get_u8()
+	var k := 9
+	var out: Array[String] = []
+	for i in n + 1:
+		if k >= body.size():
+			return {}
+		var ln := body[k]
+		if k + 1 + ln > body.size():
+			return {}
+		out.append(body.slice(k + 1, k + 1 + ln).get_string_from_utf8())
+		k += 1 + ln
+	if k != body.size():
+		return {}
+	return {"seq": seq, "dataset": out[0], "tasks": out.slice(1)}
 
 
 static func unpack_lidar(b: PackedByteArray, key: PackedByteArray) -> Dictionary:

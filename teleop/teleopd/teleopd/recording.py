@@ -57,6 +57,7 @@ class Recorder:
         self.saving = 0
         self.repeats = 0                       # frames dropped because the file writer was behind
         self.saved_total = 0
+        self._info_episodes: int | None = None
         self._lock = threading.Lock()
         self._notes: list[str] = []
         self._latest: dict[str, tuple[float, bytes]] = {}
@@ -192,6 +193,15 @@ class Recorder:
                 self._note(f"An unsaved episode ({self.task}, {self.elapsed_s:.0f} s) is waiting: save or discard")
                 return True
         return False
+
+    def dataset_episodes(self) -> int:
+        """Episodes already in the dataset (for the headset's Recording page)."""
+        if self.writer is not None:
+            return self.writer.total_episodes
+        if self._info_episodes is None:
+            info = self.dir / "meta/info.json"
+            self._info_episodes = json.loads(info.read_text())["total_episodes"] if info.exists() else 0
+        return self._info_episodes
 
     def take_notes(self) -> list[str]:
         with self._lock:

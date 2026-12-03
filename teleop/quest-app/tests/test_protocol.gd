@@ -44,8 +44,9 @@ func test_state_fixture_unpacks() -> void:
 	T.ok(not s.is_empty(), "unpacked")
 	for k in ["seq", "nonce", "echo_seq", "echo_t_quest_us", "mode", "neck_follow", "flags", "settings_rev",
 			"match_bits", "battery_pct", "lidar_min_cm", "lidar_min_bearing_deg", "assist_level", "assist_side",
-			"battery_mode", "note_id"]:
+			"battery_mode", "note_id", "rec_state", "rec_task", "rec_saved", "rec_saving"]:
 		T.eq(int(s[k]), int(j[k]), k)
+	T.near(s.rec_seconds, j.rec_seconds, 1e-5, "rec_seconds")
 	for k in ["progress", "op_rest_yaw", "drive_v", "drive_w", "drive_cap", "base_x", "base_y", "base_yaw"]:
 		T.near(s[k], j[k], 1e-5, k)
 	T.eq(s.joints.size(), 18, "joints")
@@ -117,3 +118,16 @@ func test_link_loopback() -> void:
 		T.eq(link.nonce, int(_json("state").nonce), "link keeps the latest nonce")
 	link.close()
 	link.free()
+
+
+func test_tasks_fixture_unpacks() -> void:
+	var j := _json("tasks")
+	var t := GProto.unpack_tasks(_bytes("tasks"), _key())
+	T.ok(not t.is_empty(), "unpacked")
+	T.eq(int(t.seq), int(j.seq), "seq")
+	T.eq(t.dataset, j.dataset, "dataset")
+	T.eq(t.tasks.size(), j.tasks.size(), "task count")
+	T.eq(t.tasks[1], j.tasks[1], "task text")
+	var bad := _bytes("tasks")
+	bad[bad.size() - 1] ^= 1
+	T.ok(GProto.unpack_tasks(bad, _key()).is_empty(), "bad tag rejected")

@@ -130,3 +130,22 @@ def test_serial_ports_are_opened_exclusively(monkeypatch):
     SerialTransport("/dev/x").read()
     Console("/dev/y")
     assert len(seen) == 2 and all(kw.get("exclusive") is True for kw in seen)
+
+
+def test_cli_record_flags(tmp_path):
+    """Phase 5: where datasets go, the task list, and --no-record."""
+    import argparse
+
+    from teleopd.__main__ import build_recorder, load_tasks
+    f = tmp_path / "tasks.txt"
+    f.write_text("pick up the cube\n\n# a comment\nopen the drawer\n")
+    assert load_tasks(f) == ["pick up the cube", "open the drawer"]
+    assert load_tasks(tmp_path / "missing.txt") == []
+    a = argparse.Namespace(no_record=False, record_root=str(tmp_path / "data"), dataset=None, tasks_file=str(f))
+    rec, tasks, name = build_recorder(a, ["head"], sim=True)
+    assert name == "gerdoo-sim" and rec.dir == tmp_path / "data" / "gerdoo-sim" and rec.cameras == ["head"]
+    assert tasks == ["pick up the cube", "open the drawer"]
+    a.no_record = True
+    assert build_recorder(a, ["head"], sim=False) == (None, [], "")
+    r = subprocess.run([sys.executable, "-m", "teleopd", "serve", "--help"], capture_output=True, text=True)
+    assert all(x in r.stdout for x in ("--record-root", "--dataset", "--tasks-file", "--no-record"))

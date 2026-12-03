@@ -73,5 +73,10 @@
  "base_y": -0.5,
  "base_yaw": 0.785,
  "note_id": 9,
- "note": "Left hand · matched"
+ "note": "Left hand · matched",
+ "rec_state": 1,
+ "rec_task": 2,
+ "rec_saved": 17,
+ "rec_seconds": 12.5,
+ "rec_saving": 1
 }

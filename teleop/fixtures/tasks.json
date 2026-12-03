@@ -1,0 +1,9 @@
+{
+ "seq": 4,
+ "dataset": "gerdoo-sim",
+ "tasks": [
+  "pick up the cube",
+  "open the drawer",
+  "wipe the table"
+ ]
+}

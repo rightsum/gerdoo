@@ -67,6 +67,7 @@ class ControlPacket:
 F_FOCUSED, F_HEAD, F_LEFT, F_RIGHT = 1, 2, 4, 8
 B_X, B_Y, B_A, B_B, B_LCLICK, B_RCLICK, B_LTRIG, B_RTRIG = 1, 2, 4, 8, 16, 32, 64, 128
 B_FOLD = 256  # not a physical button: the menu's "Fold now"
+B_SAVE, B_DISCARD = 512, 1024  # not physical either: the pending episode's Save / Discard buttons
 
 
 def pack_control(c: ControlPacket, key: bytes) -> bytes:
@@ -89,9 +90,10 @@ def unpack_control(b: bytes, key: bytes) -> ControlPacket:
                          f[21], f[22], f[23], f[24], f[25:27], f[27:29])
 
 
-# ---------- state (teleopd -> Quest), 230 B + note + 16 ----------
-_STATE = struct.Struct("<4sIQIIQBBHHBBf" + "18f" + "7f7f" + "3ff" + "3f" + "4H" + "Hh" + "BBBB" + "3f" + "H")
-assert _STATE.size == 230
+# ---------- state (teleopd -> Quest), 239 B + note + 16 ----------
+_STATE = struct.Struct("<4sIQIIQBBHHBBf" + "18f" + "7f7f" + "3ff" + "3f" + "4H" + "Hh" + "BBBB" + "3f" + "H"
+                       + "BBHfB")
+assert _STATE.size == 239
 
 
 @dataclass
@@ -127,6 +129,11 @@ class StatePacket:
     base_yaw: float = 0.0
     note_id: int = 0
     note: str = ""
+    rec_state: int = 0       # 0 idle, 1 recording, 2 waiting for Save / Discard
+    rec_task: int = 0        # index into the task list (GDT1)
+    rec_saved: int = 0       # episodes in the dataset
+    rec_seconds: float = 0.0
+    rec_saving: int = 0      # episodes still encoding
 
 
 S_LEFT_AVAIL, S_RIGHT_AVAIL, S_SIM, S_X_BLOCKED, S_DRIVE_BLOCKED, S_CLAMPED_L, S_CLAMPED_R = 1, 2, 4, 8, 16, 32, 64
@@ -146,7 +153,8 @@ def pack_state(s: StatePacket, key: bytes) -> bytes:
                        s.flags, s.settings_rev, s.match_bits, s.battery_pct, s.progress, *s.joints, *s.ring_L,
                        *s.ring_R, *s.op_rest_pos, s.op_rest_yaw, s.drive_v, s.drive_w, s.drive_cap, *s.sonar_cm,
                        s.lidar_min_cm, s.lidar_min_bearing_deg, s.assist_level, s.assist_side, s.battery_mode,
-                       len(note), s.base_x, s.base_y, s.base_yaw, s.note_id) + note
+                       len(note), s.base_x, s.base_y, s.base_yaw, s.note_id, s.rec_state, s.rec_task,
+                       min(s.rec_saved, 0xFFFF), s.rec_seconds, min(s.rec_saving, 255)) + note
     return body + _mac(key, body)
 
 
@@ -164,6 +172,7 @@ def unpack_state(b: bytes, key: bytes) -> StatePacket:
     s.lidar_min_cm, s.lidar_min_bearing_deg = v[56], v[57]
     s.assist_level, s.assist_side, s.battery_mode = v[58], v[59], v[60]
     s.base_x, s.base_y, s.base_yaw, s.note_id = v[62], v[63], v[64], v[65]
+    s.rec_state, s.rec_task, s.rec_saved, s.rec_seconds, s.rec_saving = v[66:71]
     s.note = body[_STATE.size:].decode(errors="replace")
     return s
 
@@ -194,7 +203,8 @@ def unpack_lidar(b: bytes, key: bytes) -> LidarPacket:
 
 # ---------- settings (Quest -> teleopd) ----------
 _SET = struct.Struct("<4sIIIHB")
-SETTING_RANGES = {1: (0.5, 1.5), 2: (30.0, 270.0), 3: (0.1, 1.0), 4: (0.3, 1.0), 5: (0.0, 2.0), 6: (0.05, 0.30)}
+SETTING_RANGES = {1: (0.5, 1.5), 2: (30.0, 270.0), 3: (0.1, 1.0), 4: (0.3, 1.0), 5: (0.0, 2.0), 6: (0.05, 0.30),
+                  7: (0.0, 31.0)}   # 7: recording task index
 
 
 @dataclass
@@ -225,6 +235,51 @@ def unpack_settings(b: bytes, key: bytes) -> SettingsPacket:
             lo, hi = SETTING_RANGES[k]
             values[k] = min(max(v, lo), hi)
     return SettingsPacket(session, seq, nonce, rev, values)
+
+
+# ---------- recording task list (teleopd -> Quest), once a second ----------
+_TASKS = struct.Struct("<4sIB")
+MAX_TASKS, MAX_TASK_BYTES = 32, 80
+
+
+@dataclass
+class TasksPacket:
+    seq: int = 0
+    dataset: str = ""
+    tasks: list = field(default_factory=list)
+
+
+def _cut(text: str, limit: int) -> bytes:
+    raw = text.encode()
+    while len(raw) > limit:
+        text = text[:-1]
+        raw = text.encode()
+    return raw
+
+
+def pack_tasks(p: TasksPacket, key: bytes) -> bytes:
+    tasks = [_cut(t, MAX_TASK_BYTES) for t in p.tasks[:MAX_TASKS]]
+    name = _cut(p.dataset, MAX_TASK_BYTES)
+    body = _TASKS.pack(b"GDT1", p.seq, len(tasks)) + bytes([len(name)]) + name
+    for t in tasks:
+        body += bytes([len(t)]) + t
+    return body + _mac(key, body)
+
+
+def unpack_tasks(b: bytes, key: bytes) -> TasksPacket:
+    body = _check(b, key, b"GDT1", _TASKS.size + 1)
+    _, seq, n = _TASKS.unpack_from(body)
+    k, out = _TASKS.size, []
+    try:
+        for i in range(n + 1):
+            ln = body[k]
+            out.append(body[k + 1:k + 1 + ln].decode())
+            k += 1 + ln
+    except (IndexError, UnicodeDecodeError) as e:
+        raise FormatError("bad task list") from e
+    if k != len(body) or len(out) != n + 1:
+        raise FormatError("task list length mismatch")
+    return TasksPacket(seq, out[0], out[1:])
 
 
 # ---------- video fragments (teleopd -> Quest), no HMAC ----------

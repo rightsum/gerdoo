@@ -17,6 +17,23 @@ from .pairing import KEY_PATH, ensure_key, write_pair_cfg
 APP_ID = "org.gerdoo.teleop"
 
 
+def load_tasks(path) -> list[str]:
+    """One recording task per line; blank lines and # comments skipped."""
+    p = Path(path).expanduser()
+    if not p.exists():
+        return []
+    return [ln.strip() for ln in p.read_text().splitlines() if ln.strip() and not ln.strip().startswith("#")]
+
+
+def build_recorder(a, cameras: list[str], sim: bool):
+    """(Recorder or None, tasks, dataset name) from the serve flags."""
+    if a.no_record:
+        return None, [], ""
+    from .recording import Recorder
+    name = a.dataset or ("gerdoo-sim" if sim else "gerdoo-robot")
+    return Recorder(Path(a.record_root).expanduser() / name, cameras), load_tasks(a.tasks_file), name
+
+
 def _serve(a) -> int:
     if not a.sim and not a.robot:
         print("teleopd: choose --sim or --robot", file=sys.stderr)
@@ -35,7 +52,9 @@ def _serve(a) -> int:
     rig = Rig.load()
     robot = SimRobot(SimWorld.load(), rig, arms=arms)
     cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms, video_delay_s=a.video_delay_ms / 1000)
-    server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video)
+    rec, tasks, dataset = build_recorder(a, ["head"] if a.video == "test" else [], sim=True)
+    server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video, recorder=rec, tasks=tasks,
+                          dataset=dataset)
 
     async def main():
         stop = asyncio.Event()
@@ -104,8 +123,10 @@ def _serve_robot(a) -> int:
             wrists[1] = V4L2MjpegSource(ARM_LEFT_DEVICE, size=(640, 400), fps=30)
         if "R" in arms:
             wrists[2] = V4L2MjpegSource(ARM_RIGHT_DEVICE, size=(640, 400), fps=30)
+    cams = (["head"] if camera is not None else []) + [{1: "left_wrist", 2: "right_wrist"}[c] for c in wrists]
+    rec, tasks, dataset = build_recorder(a, cams, sim=False)
     server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video, camera=camera,
-                          wrist_cams=wrists, lidar=build_lidar(a))
+                          wrist_cams=wrists, lidar=build_lidar(a), recorder=rec, tasks=tasks, dataset=dataset)
 
     async def main():
         stop = asyncio.Event()
@@ -225,6 +246,10 @@ def main(argv=None) -> int:
     s.add_argument("--speed-cap", type=float, default=45.0, help="deg/s cap on arm joints (real robot)")
     s.add_argument("--drive", action="store_true", help="let the wheels run (needs cal-drive and DRIVE CAL)")
     s.add_argument("--ready-timeout", type=float, default=3.0, help="s to wait for the Teensy's first STATE")
+    s.add_argument("--record-root", default="~/gerdoo-data/lerobot", help="where LeRobot datasets are written")
+    s.add_argument("--dataset", default=None, help="dataset name (default gerdoo-robot / gerdoo-sim)")
+    s.add_argument("--tasks-file", default="~/.config/gerdoo/tasks.txt", help="recording tasks, one per line")
+    s.add_argument("--no-record", action="store_true", help="B does nothing")
     s.add_argument("--lidar-port", type=int, default=47120, help="UDP port of scan_bridge's scans (-1: no LiDAR)")
     s.add_argument("--lidar-offset", type=float, default=0.0, help="deg CCW from the robot's forward to the LiDAR's 0")
     s.add_argument("--bind", default="0.0.0.0")

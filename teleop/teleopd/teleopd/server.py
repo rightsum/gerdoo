@@ -19,12 +19,16 @@ from .config import DriveConfig, EngageConfig, GripConfig, NeckConfig, Timing, W
 from .frames import Pose, mat_to_quat
 from .ik import ArmIK
 from .kinematics import FOLD_L, FOLD_R, Rig
+from .recording import RecState
 from .mapping import ArmMapper, OperatorFrame, head_to_neck, squeeze_to_grip, sticks_to_drive
 from .modes import ArmCmd, Inputs, Mode, ModeMachine, NeckCmd
 from .test_video import DelayLine, TestPatternCamera
 
 SIDES = ("L", "R")
-DEFAULT_SETTINGS = {1: 1.0, 2: 90.0, 3: 0.40, 4: 0.60, 5: 2.0, 6: 0.30}
+DEFAULT_SETTINGS = {1: 1.0, 2: 90.0, 3: 0.40, 4: 0.60, 5: 2.0, 6: 0.30, 7: 0.0}
+WRIST_NAMES = {1: "left_wrist", 2: "right_wrist"}
+NOTE_REC = 40
+DEFAULT_TASK = "Gerdoo teleoperation"
 READY_POS = {"L": np.array([0.32, 0.20, 0.12]), "R": np.array([0.32, -0.20, 0.12])}
 READY_DIR = np.array([1.0, 0.0, -0.9]) / np.linalg.norm([1.0, 0.0, -0.9])
 NOTE_SHOW_S = 0.5
@@ -50,13 +54,21 @@ class ServerConfig:
 
 class TeleopCore:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
-                 camera=None, wrist_cams: dict | None = None, lidar=None):
+                 camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
+                 dataset: str = ""):
         self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
+        self.recorder = recorder   # recording.Recorder: B starts/stops episodes (phase 5)
+        self.tasks = list(tasks) if tasks else [DEFAULT_TASK]
+        self.dataset = dataset
+        self.tasks_seq = 0
+        if recorder is not None:
+            recorder.restore_pending()   # an episode left undecided by a restart waits for Save / Discard
         self.lidar = lidar   # LidarListener (real robot); used only when the backend reports no LiDAR of its own
         self.head_cam = camera if video == "real" else None
         self.wrist_cams = (wrist_cams or {}) if video == "real" else {}
         self.wrist_next = {c: 0.0 for c in self.wrist_cams}
         self.wrist_ids = {c: 0 for c in self.wrist_cams}
+        self.wrist_pending: dict = {c: None for c in self.wrist_cams}
         self.engage_cfg, self.timing, self.grip_cfg = EngageConfig(), Timing(), GripConfig()
         self.nonces = P.NonceBook()
         self.gate = P.SessionGate(self.nonces)
@@ -288,27 +300,40 @@ class TeleopCore:
                                    grip_force_cap=self.settings[3], strength=self.settings[4],
                                    neck_speed=cfg.neck_speed, rearm_arms=bool(edges & P.B_X),
                                    rearm_neck=bool(edges & P.B_A)), dt)
+        if self.recorder is not None:
+            self._record(now, edges, link_ok, rs, grips, arm_q, assist)
 
         out: list[tuple[bytes, tuple]] = []
         if self.client_ip is None:
             return out
         if self.tick_n % 2 == 0:
             out.append((self._state(now, rs, o, match, grips, assist), (self.client_ip, cfg.app_state_port)))
+        if self.tick_n % 100 == 0 and self.recorder is not None:
+            self.tasks_seq += 1
+            out.append((P.pack_tasks(P.TasksPacket(self.tasks_seq, self.dataset, self.tasks), self.key),
+                        (self.client_ip, cfg.app_state_port)))
         if self.tick_n % 20 == 0 and rs.lidar_mm is not None:
             self.lidar_seq += 1
             out.append((P.pack_lidar(P.LidarPacket(self.lidar_seq, int(now * 1e6), [int(v) for v in rs.lidar_mm]),
                                      self.key), (self.client_ip, cfg.app_state_port)))
         if self.head_cam is not None:
             frame = self.head_cam.read(now)
+            if frame and self.recorder is not None:
+                self.recorder.offer_frame("head", *frame)
             neck = self.backend.neck_at(frame[0]) if frame and hasattr(self.backend, "neck_at") else None
             if frame and neck is not None:  # untagged frames can't be pinned in the world: drop them
                 self.frame_id += 1
                 for frag in P.fragment_jpeg(0, self.frame_id, int(round(frame[0] * 1e6)), neck[0], neck[1], frame[1]):
                     out.append((frag, (self.client_ip, cfg.app_video_port)))
-        for cam, src in self.wrist_cams.items():  # untagged, at most 15 fps each (3-7 Mbps)
-            if now < self.wrist_next[cam]:
-                continue
+        for cam, src in self.wrist_cams.items():  # every frame to the recorder; the headset at most 15 fps each
             frame = src.read(now)
+            if frame:
+                self.wrist_pending[cam] = frame
+                if self.recorder is not None:
+                    self.recorder.offer_frame(WRIST_NAMES[cam], *frame)
+            if self.wrist_pending[cam] is None or now < self.wrist_next[cam]:
+                continue
+            frame, self.wrist_pending[cam] = self.wrist_pending[cam], None
             if frame:
                 self.wrist_next[cam] = now + 1 / 15 - 1e-6
                 self.wrist_ids[cam] += 1
@@ -321,9 +346,54 @@ class TeleopCore:
                 self.video_line.push(now, (self.frame_id, now, rs.neck))
             for fid, t_cap, (pan, tilt) in self.video_line.pop_ready(now):
                 jpeg = self.camera.frame(fid, pan, tilt)
+                if self.recorder is not None:
+                    self.recorder.offer_frame("head", t_cap, jpeg)
                 for frag in P.fragment_jpeg(0, fid, int(round(t_cap * 1e6)), pan, tilt, jpeg):
                     out.append((frag, (self.client_ip, cfg.app_video_port)))
         return out
+
+    # ---------- recording (phase 5) ----------
+    def _task_index(self) -> int:
+        return int(np.clip(round(self.settings.get(7, 0.0)), 0, len(self.tasks) - 1))
+
+    def _rec_note(self, text: str) -> None:
+        self.note_counter += 1
+        self.notes.append(((NOTE_REC << 8) | (self.note_counter & 0xFF), text))
+
+    def _record(self, now, edges, link_ok, rs, grips, arm_q, assist) -> None:
+        rec = self.recorder
+        task = self.tasks[self._task_index()]
+        if edges & P.B_B:
+            if rec.state == RecState.IDLE:
+                why = rec.start(now, task)
+                self._rec_note(why or f"Recording: {task}")
+            elif rec.state == RecState.RECORDING:
+                rec.stop(now, "B")
+                self._rec_note("Episode stopped: Save or Discard")
+            else:
+                self._rec_note("Save or discard the last episode first")
+        elif rec.state == RecState.PENDING and edges & P.B_SAVE:
+            rec.save()
+            self._rec_note("Saving the episode")
+        elif rec.state == RecState.PENDING and edges & P.B_DISCARD:
+            rec.discard()
+        if rec.state == RecState.RECORDING and not link_ok:
+            rec.stop(now, "link")
+            self._rec_note("Link lost: recording stopped. Save or Discard")
+        if rec.state == RecState.RECORDING:
+            g = self.grip_cfg
+
+            def g01(rad):
+                return float(np.clip((g.open - rad) / (g.open - g.closed), 0, 1))
+
+            act = {s: rs.arm_q[s] if arm_q.get(s) is None else arm_q[s] for s in SIDES}
+            state = [*rs.arm_q["L"], g01(rs.grip["L"]), *rs.arm_q["R"], g01(rs.grip["R"]), *rs.neck, *rs.drive]
+            action = [*act["L"], g01(self.grip_target["L"]), *act["R"], g01(self.grip_target["R"]),
+                      *self.neck_target, assist.v, assist.w]
+            ee = [*grips["L"].tcp, *mat_to_quat(grips["L"].R), *grips["R"].tcp, *mat_to_quat(grips["R"].R)]
+            rec.tick(now, state, action, ee)
+        for n in rec.take_notes():
+            self._rec_note(n)
 
     def _state(self, now, rs, o, match, grips, assist) -> bytes:
         self.state_seq += 1
@@ -354,7 +424,11 @@ class TeleopCore:
             drive_v=rs.drive[0], drive_w=rs.drive[1], drive_cap=float(assist.v_cap), sonar_cm=sonar,
             lidar_min_cm=lid_cm, lidar_min_bearing_deg=lid_bearing, assist_level=int(assist.level),
             assist_side=assist.side, battery_mode=int(rs.battery), base_x=rs.base_pose[0], base_y=rs.base_pose[1],
-            base_yaw=rs.base_pose[2], note_id=note_id, note=note), self.key)
+            base_yaw=rs.base_pose[2], note_id=note_id, note=note,
+            rec_state=int(self.recorder.state) if self.recorder else 0, rec_task=self._task_index(),
+            rec_saved=self.recorder.dataset_episodes() if self.recorder else 0,
+            rec_seconds=self.recorder.elapsed(now) if self.recorder else 0.0,
+            rec_saving=self.recorder.saving if self.recorder else 0), self.key)
 
 
 class _Proto(asyncio.DatagramProtocol):
@@ -367,10 +441,11 @@ class _Proto(asyncio.DatagramProtocol):
 
 class TeleopServer:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
-                 camera=None, wrist_cams: dict | None = None, lidar=None):
+                 camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
+                 dataset: str = ""):
         self.cfg = cfg
         self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera, wrist_cams=wrist_cams,
-                               lidar=lidar)
+                               lidar=lidar, recorder=recorder, tasks=tasks, dataset=dataset)
         self.port: int | None = None
 
     async def run(self, stop: asyncio.Event) -> None:

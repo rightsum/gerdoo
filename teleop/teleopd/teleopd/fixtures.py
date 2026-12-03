@@ -29,7 +29,12 @@ def sample_state() -> P.StatePacket:
                          op_rest_pos=[0.0, 1.6, 0.0], op_rest_yaw=0.25, drive_v=0.1, drive_w=-0.2, drive_cap=0.22,
                          sonar_cm=[18, 120, 85, 0xFFFF], lidar_min_cm=42, lidar_min_bearing_deg=35, assist_level=2,
                          assist_side=1, battery_mode=1, base_x=1.25, base_y=-0.5, base_yaw=0.785, note_id=9,
-                         note="Left hand · matched")
+                         note="Left hand · matched", rec_state=1, rec_task=2, rec_saved=17, rec_seconds=12.5,
+                         rec_saving=1)
+
+
+def sample_tasks() -> P.TasksPacket:
+    return P.TasksPacket(seq=4, dataset="gerdoo-sim", tasks=["pick up the cube", "open the drawer", "wipe the table"])
 
 
 def write_fixtures(out: Path = FIXTURE_DIR) -> None:
@@ -46,6 +51,7 @@ def write_fixtures(out: Path = FIXTURE_DIR) -> None:
         "lidar": (P.pack_lidar(lidar, KEY), asdict(lidar)),
         "settings": (P.pack_settings(settings, KEY),
                      {**asdict(settings), "values": {str(k): v for k, v in settings.values.items()}}),
+        "tasks": (P.pack_tasks(sample_tasks(), KEY), asdict(sample_tasks())),
         "video": (frag, {"cam": 0, "frag_idx": 0, "frag_count": 1, "frame_id": 42, "t_capture_us": 123456,
                          "pan": 0.25, "tilt": -0.125, "payload_len": 40}),
     }

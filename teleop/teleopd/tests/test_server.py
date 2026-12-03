@@ -36,6 +36,7 @@ class Sim:
         self.sending = True
         self.video = []
         self.lidar = []
+        self.tasks = []
         self.neck_log = {}
 
     def run(self, seconds: float):
@@ -52,6 +53,8 @@ class Sim:
                     self.video.append((self.t, P.parse_fragment(data)))
                 elif data[:4] == b"GDL1":
                     self.lidar.append(P.unpack_lidar(data, KEY))
+                elif data[:4] == b"GDT1":
+                    self.tasks.append(P.unpack_tasks(data, KEY))
         return self.hs.last
 
     def press(self, bit, hold_s=0.05):
@@ -436,3 +439,129 @@ def test_hold_waits_for_every_joint_to_be_read(rig, world):
     s.run(0.1)
     assert np.allclose(b.last_targets.arm_q["R"], b.real)
     assert b.last_targets.neck == pytest.approx((0.25, 0.0))
+
+
+
+class RecWriter:
+    def __init__(self):
+        self.saved = []
+        self.total_episodes = 0
+
+    def save_episode(self, ep):
+        self.saved.append(ep)
+        self.total_episodes += 1
+        return self.total_episodes - 1
+
+
+def rec_sim(rig, world, tmp_path, backend=None):
+    from teleopd.recording import Recorder
+    s = Sim(rig, world, video="test")
+    w = RecWriter()
+    rec = Recorder(tmp_path / "ds", ["head"], writer_factory=lambda cams: w)
+    s.core = TeleopCore(ServerConfig(), backend or s.robot, rig, KEY, video="test", recorder=rec,
+                        tasks=["pick up the cube", "open the drawer"], dataset="gerdoo-sim")
+    return s, rec, w
+
+
+def wait_until(cond, s, seconds=5.0):
+    for _ in range(int(seconds / 0.05)):
+        if cond():
+            return True
+        s.run(0.05)
+    return cond()
+
+
+def test_b_starts_and_stops_an_episode(rig, world, tmp_path):
+    s, rec, w = rec_sim(rig, world, tmp_path)
+    s.run(0.3)
+    s.press(P.B_B)
+    s.run(0.5)
+    assert s.hs.last.rec_state == 1 and s.hs.last.rec_seconds > 0.4
+    s.press(P.B_B)
+    s.run(0.05)
+    assert s.hs.last.rec_state == 2
+    s.press(P.B_B)                                   # B while waiting: only a reminder
+    assert s.hs.last.rec_state == 2
+
+
+def test_save_and_discard_bits(rig, world, tmp_path):
+    s, rec, w = rec_sim(rig, world, tmp_path)
+    s.run(0.3)
+    s.press(P.B_B)
+    s.run(0.4)
+    s.press(P.B_B)
+    s.press(P.B_SAVE)
+    assert wait_until(lambda: w.saved and s.hs.last.rec_saving == 0, s)
+    assert s.hs.last.rec_state == 0 and s.hs.last.rec_saved == 1
+    s.press(P.B_B)
+    s.run(0.3)
+    s.press(P.B_B)
+    s.press(P.B_DISCARD)
+    assert s.hs.last.rec_state == 0 and len(w.saved) == 1 and not list((tmp_path / "ds/.raw").iterdir())
+
+
+def test_episode_stops_when_the_headset_goes(rig, world, tmp_path):
+    s, rec, w = rec_sim(rig, world, tmp_path)
+    s.run(0.3)
+    s.press(P.B_B)
+    s.run(0.3)
+    s.sending = False
+    s.run(0.5)
+    from teleopd.recording import RecState
+    assert rec.state == RecState.PENDING
+
+
+def test_episode_stops_on_robot_link_loss(rig, world, tmp_path):
+    s0 = Sim(rig, world)
+    b = LinkyBackend(s0.robot)
+    s, rec, w = rec_sim(rig, world, tmp_path, backend=b)
+    s.robot = s0.robot
+    s.run(0.3)
+    s.press(P.B_B)
+    s.run(0.3)
+    b.link_ok = False
+    s.run(0.1)
+    assert s.hs.last.rec_state == 2
+
+
+def test_row_contents(rig, world, tmp_path):
+    s, rec, w = rec_sim(rig, world, tmp_path)
+    s.run(0.3)
+    s.press(P.B_A)                                   # the neck follows: action neck = the commanded target
+    s.hs.look(20.0)
+    s.press(P.B_B)
+    s.run(0.6)
+    s.press(P.B_B)
+    s.press(P.B_SAVE)
+    assert wait_until(lambda: w.saved, s)
+    ep = w.saved[0]
+    assert ep.task == "pick up the cube" and ep.state.shape[1] == 20 and ep.action.shape[1] == 20
+    assert ep.ee_pose.shape[1] == 14
+    assert np.allclose(np.linalg.norm(ep.ee_pose[:, 3:7], axis=1), 1.0, atol=1e-4)
+    assert 0.0 <= ep.state[:, 7].min() and ep.state[:, 15].max() <= 1.0          # grippers 0..1
+    assert ep.action[-1, 16] > 0.1                                               # commanded pan toward the look
+    assert len(ep.frames["head"]) == len(ep.state)
+
+
+def test_task_list_packet(rig, world, tmp_path):
+    s, rec, w = rec_sim(rig, world, tmp_path)
+    s.run(1.2)
+    assert s.tasks and s.tasks[-1].tasks == ["pick up the cube", "open the drawer"]
+    assert s.tasks[-1].dataset == "gerdoo-sim"
+    p = P.SettingsPacket(session=s.hs.c.session, seq=1, nonce=s.hs.c.nonce, rev=2, values={7: 1.0})
+    s.core.on_packet(P.pack_settings(p, KEY), ADDR, s.t)
+    s.run(0.1)
+    assert s.hs.last.rec_task == 1
+    s.press(P.B_B)
+    assert rec.task == "open the drawer"
+
+
+def test_a_pending_episode_is_offered_after_a_restart(rig, world, tmp_path):
+    s, rec, w = rec_sim(rig, world, tmp_path)
+    s.run(0.3)
+    s.press(P.B_B)
+    s.run(0.3)
+    s.press(P.B_B)                                     # stopped, then teleopd restarts before Save/Discard
+    s2, rec2, w2 = rec_sim(rig, world, tmp_path)
+    s2.run(0.3)
+    assert s2.hs.last.rec_state == 2
