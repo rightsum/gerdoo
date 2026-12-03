@@ -18,9 +18,14 @@ APP_ID = "org.gerdoo.teleop"
 
 
 def _serve(a) -> int:
-    if not a.sim:
-        print("teleopd: only the simulator exists in this phase; run with --sim", file=sys.stderr)
+    if not a.sim and not a.robot:
+        print("teleopd: choose --sim or --robot", file=sys.stderr)
         return 2
+    if a.robot and not a.teensy:
+        print("teleopd: --robot needs --teensy /dev/serial/by-id/...-if04 (the realtime port)", file=sys.stderr)
+        return 2
+    if a.robot:
+        return _serve_robot(a)
     from .kinematics import Rig
     from .modes import Battery
     from .server import ServerConfig, TeleopServer
@@ -57,6 +62,33 @@ def _serve(a) -> int:
     return 0
 
 
+def _serve_robot(a) -> int:
+    from .calibration import Calibration
+    from .kinematics import Rig
+    from .real_robot import RealRobot, SerialTransport
+    from .server import ServerConfig, TeleopServer
+
+    arms = {"none": (), "right": ("R",), "both": ("L", "R")}[a.arms_robot]
+    rig = Rig.load()
+    robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=arms, neck=True)
+    cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms or ("R",), video_delay_s=0.0)
+    server = TeleopServer(cfg, robot, rig, ensure_key(Path(a.key_file)), video=a.video if a.video != "real" else "none")
+
+    async def main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(server.run(stop))
+        while server.port is None:
+            await asyncio.sleep(0.01)
+        print(f"teleopd (robot, arms {'+'.join(arms) or 'none'}) on udp/{server.port}", flush=True)
+        await task
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def _pair(a) -> int:
     key = ensure_key(Path(a.key_file))
     write_pair_cfg(a.host, key, Path(a.out), a.port)
@@ -77,10 +109,13 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve")
     s.add_argument("--sim", action="store_true")
+    s.add_argument("--robot", action="store_true")
+    s.add_argument("--teensy", default=None)
+    s.add_argument("--arms-robot", choices=("none", "right", "both"), default="none")
     s.add_argument("--bind", default="0.0.0.0")
     s.add_argument("--port", type=int, default=47100)
     s.add_argument("--arms", choices=("both", "right"), default="both")
-    s.add_argument("--video", choices=("none", "test"), default="none")
+    s.add_argument("--video", choices=("none", "test", "real"), default="none")
     s.add_argument("--video-delay-ms", type=float, default=60.0)
     s.add_argument("--sim-battery", choices=("normal", "low", "charging_in_place", "charging_locked", "stranded"))
     s.add_argument("--sim-battery-after-s", type=float, default=0.0)

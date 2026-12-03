@@ -293,3 +293,56 @@ def test_head_untracked_holds_neck(rig, world):
     s.hs.c.head_quat = [0.0, 0.0, 0.0, 1.0]
     s.run(0.5)
     assert s.robot.state().neck[0] == pytest.approx(pan, abs=0.01)
+
+
+def test_starts_in_hold_when_arms_have_torque(rig, world):
+    """Phase 2 Review Focus 2: a restarted teleopd must not drop arms that are out."""
+    s = Sim(rig, world)
+    s.robot.torque = {"L": True, "R": True}
+    s.robot.q["R"] = s.robot.q["R"] + 0.3
+    held = s.robot.q["R"].copy()
+    core = TeleopCore(ServerConfig(), s.robot, rig, KEY)
+    s.core = core
+    st = s.run(0.3)
+    assert st.mode == Mode.HOLD
+    assert s.robot.torque["R"] and np.allclose(s.robot.q["R"], held, atol=1e-6)
+
+
+class LinkyBackend:
+    """A SimRobot whose robot link can be cut."""
+
+    def __init__(self, robot):
+        self.robot, self.link_ok, self.last_targets = robot, True, None
+
+    def apply(self, t, dt):
+        self.last_targets = t
+        self.robot.apply(t, dt)
+
+    def state(self):
+        return self.robot.state()
+
+
+def test_robot_link_loss_holds_and_stops(rig, world):
+    s = Sim(rig, world)
+    s.engage()
+    b = LinkyBackend(s.robot)
+    s.core.backend = b
+    s.hs.c.r_stick = [0.0, 1.0]
+    s.run(0.2)
+    b.link_ok = False
+    s.run(0.05)
+    assert s.core.machine.mode == Mode.HOLD
+    assert b.last_targets.drive == (0.0, 0.0)
+
+
+def test_x_press_sends_rearm(rig, world):
+    s = Sim(rig, world)
+    b = LinkyBackend(s.robot)
+    s.core.backend = b
+    s.run(0.2)
+    seen = []
+    s.hs.hold(P.B_X)
+    for _ in range(5):
+        s.run(0.01)
+        seen.append(b.last_targets.rearm)
+    assert any(seen)

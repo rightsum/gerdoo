@@ -52,7 +52,9 @@ class TeleopCore:
         self.engage_cfg, self.timing, self.grip_cfg = EngageConfig(), Timing(), GripConfig()
         self.nonces = P.NonceBook()
         self.gate = P.SessionGate(self.nonces)
-        self.machine = ModeMachine(self.engage_cfg, self.timing)
+        st0 = backend.state()
+        arms_out = any(st0.torque.get(s_, False) for s_ in SIDES)  # a restarted teleopd must not drop arms that are out
+        self.machine = ModeMachine(self.engage_cfg, self.timing, Mode.HOLD if arms_out else Mode.LIMP)
         self.frame = OperatorFrame()
         self.mappers = {s: ArmMapper(Workspace()) for s in SIDES}
         self.iks = {s: ArmIK(rig.arm(s)) for s in SIDES}
@@ -166,7 +168,9 @@ class TeleopCore:
         self.tick_n += 1
         rs = self.backend.state()
         c = self.ctrl
-        link_ok = c is not None and now - self.t_ctrl <= self.timing.link_timeout and not self.session_changed
+        robot_ok = getattr(self.backend, "link_ok", True)
+        link_ok = (c is not None and now - self.t_ctrl <= self.timing.link_timeout and not self.session_changed
+                   and robot_ok)
         self.session_changed = False
         focused = bool(c and c.flags & P.F_FOCUSED)
         head_ok = bool(c and c.flags & P.F_HEAD)
@@ -252,7 +256,7 @@ class TeleopCore:
             self.neck_target = tuple(rs.neck)
 
         # drive
-        if o.drive_allowed and c is not None:
+        if o.drive_allowed and c is not None and robot_ok:
             self.drive_cmd = sticks_to_drive(c.r_stick[1], c.l_stick[0], self.drive_cmd, dt,
                                              DriveConfig(max_v=self.settings[6]))
         else:
@@ -264,7 +268,7 @@ class TeleopCore:
         self.backend.apply(Targets(arm_q=arm_q, grip=dict(self.grip_target), torque=torque, neck=self.neck_target,
                                    drive=(assist.v, assist.w), max_joint_speed=joint_speed,
                                    grip_force_cap=self.settings[3], strength=self.settings[4],
-                                   neck_speed=cfg.neck_speed), dt)
+                                   neck_speed=cfg.neck_speed, rearm=bool(edges & (P.B_X | P.B_A))), dt)
 
         out: list[tuple[bytes, tuple]] = []
         if self.client_ip is None:

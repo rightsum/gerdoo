@@ -104,13 +104,13 @@ class Outputs:
 
 
 class ModeMachine:
-    def __init__(self, engage: EngageConfig, timing: Timing):
+    def __init__(self, engage: EngageConfig, timing: Timing, start_mode: Mode = Mode.LIMP):
         self.e, self.tm = engage, timing
-        self.mode = Mode.LIMP
+        self.mode = start_mode
         self.neck_follow = False
         self.match_since: float | None = None
         self.ramp_since = 0.0
-        self.hold_since = 0.0
+        self.hold_since: float | None = 0.0 if start_mode != Mode.HOLD else None
         self.low_since: float | None = None
         self.locked_since: float | None = None
         self.locked_arm = ArmCmd.LIMP
@@ -137,6 +137,8 @@ class ModeMachine:
         notes: list[Note] = []
         recenter = False
         t = i.t
+        if self.hold_since is None:
+            self.hold_since = t
         if not self.started:
             self.started = True
             notes.append(N_PRESS_A)

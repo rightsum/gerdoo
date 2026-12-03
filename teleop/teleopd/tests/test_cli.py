@@ -29,6 +29,11 @@ def test_cli_pair_never_prints_the_key(tmp_path):
     assert "adb push" in r.stdout
 
 
-def test_cli_serve_requires_sim():
+def test_cli_serve_requires_sim_or_robot():
     r = subprocess.run([sys.executable, "-m", "teleopd", "serve"], capture_output=True, text=True)
-    assert r.returncode != 0 and "--sim" in r.stderr
+    assert r.returncode != 0 and "--sim" in r.stderr and "--robot" in r.stderr
+
+
+def test_cli_robot_needs_teensy_port():
+    r = subprocess.run([sys.executable, "-m", "teleopd", "serve", "--robot"], capture_output=True, text=True)
+    assert r.returncode != 0 and "--teensy" in r.stderr
