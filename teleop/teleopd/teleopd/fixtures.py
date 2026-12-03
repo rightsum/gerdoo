@@ -71,7 +71,8 @@ def _pairing_fixtures(out: Path, blobs: dict) -> None:
         P.PAIR_OK, 0, PAIR_NONCE, priv.public_key().encrypt(KEY, padding.PKCS1v15()), PAIR_CODE)
     (Path(out) / "pair_test_key.pem").write_bytes(key_pem)
     blobs["pair_request"] = (P.pack_pair_request(PAIR_NONCE, pub_pem, PAIR_CODE),
-                             {"code": PAIR_CODE, "nonce_hex": PAIR_NONCE.hex(), "pub_pem": pub_pem.decode()})
+                             {"code": PAIR_CODE, "nonce_hex": PAIR_NONCE.hex(), "pub_pem": pub_pem.decode(),
+                              "fingerprint": P.key_fingerprint(pub_pem)})
     blobs["pair_reply"] = (reply, {"code": PAIR_CODE, "nonce_hex": PAIR_NONCE.hex(), "key_hex": KEY.hex()})
     blobs["robot_hello"] = (P.pack_robot_hello("Gerdoo", 47100), {"name": "Gerdoo", "port": 47100})
 

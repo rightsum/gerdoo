@@ -38,7 +38,7 @@ def build_screen(a, sim: bool):
     """What the robot's touchscreen shows (robot-face, POST /api/vr/screen), or None without robot-face."""
     from .pairing_service import ScreenNotifier
     url = a.panel_url or (None if sim else "http://127.0.0.1:8080")
-    return ScreenNotifier(url).post if url and not a.no_panel else None
+    return ScreenNotifier(url).post if url and not a.no_screen else None
 
 
 def build_pairing(a, key: bytes, sim: bool, screen=None):
@@ -50,7 +50,7 @@ def build_pairing(a, key: bytes, sim: bool, screen=None):
             print(f"teleopd: pairing code {d['pair_code']} (for 2 min)", flush=True)
         if screen:
             screen(d)
-    return PairingService(key, show=show)
+    return PairingService(key, show=show, auto_open=screen is None)
 
 
 def build_recorder(a, cameras: list[str], sim: bool):
@@ -112,6 +112,19 @@ def _serve(a) -> int:
     return 0
 
 
+def robot_start_state(robot, timeout: float, http) -> str:
+    """"ready" (a STATE came), "stopped" (no STATE because the touchscreen stop latched the Teensy) or "absent"."""
+    if robot.wait_ready(timeout):
+        return "ready"
+    if http is None:
+        return "absent"
+    try:
+        status, body = http("GET", "/api/vr/status")
+    except Exception:  # noqa: BLE001  (robot-face not running)
+        return "absent"
+    return "stopped" if status == 200 and (body.get("latched") or body.get("stopped")) else "absent"
+
+
 def build_lidar(a):
     """The real LiDAR via robot-face/scan_bridge.py's UDP copy (port -1: none)."""
     if a.lidar_port < 0:
@@ -134,7 +147,12 @@ def _serve_robot(a) -> int:
     from .battery import BatteryReader
     robot = RealRobot(SerialTransport(a.teensy), Calibration.load(), arms=arms, neck=True, drive=a.drive,
                       battery=BatteryReader())
-    if not robot.wait_ready(a.ready_timeout):   # the core reads the Teensy's torque state to pick HOLD or LIMP
+    from .panel import urllib_http
+    url = a.panel_url or "http://127.0.0.1:8080"
+    start = robot_start_state(robot, a.ready_timeout, None if a.no_screen else urllib_http(url, timeout=3.0))
+    if start == "stopped":
+        print("teleopd: the Teensy is latched by the touchscreen stop: release it on the robot's screen", flush=True)
+    if start == "absent":   # the core reads the Teensy's torque state to pick HOLD or LIMP
         print(f"teleopd: no STATE from the Teensy on {a.teensy} within {a.ready_timeout:g} s "
               "(realtime firmware flashed? the -if04 port? another teleopd or watch using it?)", file=sys.stderr)
         return 2
@@ -163,7 +181,7 @@ def _serve_robot(a) -> int:
     server = TeleopServer(cfg, robot, rig, key, video=a.video, camera=camera, wrist_cams=wrists,
                           lidar=build_lidar(a), recorder=rec, tasks=tasks, dataset=dataset,
                           panel=build_panel(a, sim=False), pairing=build_pairing(a, key, sim=False, screen=screen),
-                          screen=screen, latency_csv=a.latency_csv)
+                          screen=screen, latency_csv=a.latency_csv, stopped=start == "stopped")
 
     async def main():
         stop = asyncio.Event()
@@ -290,6 +308,8 @@ def main(argv=None) -> int:
     s.add_argument("--panel-url", default=None, help="robot-face Flask for the menu's slow controls "
                    "(default http://127.0.0.1:8080 on the robot; off in the simulator)")
     s.add_argument("--no-panel", action="store_true", help="no face/lights/voice/audio pages in the menu")
+    s.add_argument("--no-screen", action="store_true",
+                   help="nothing on the robot's touchscreen (no stop button, pairing codes print here instead)")
     s.add_argument("--latency-csv", default=None, help="write t, head pan target, neck pan every tick (CSV)")
     s.add_argument("--lidar-port", type=int, default=47120, help="UDP port of scan_bridge's scans (-1: no LiDAR)")
     s.add_argument("--lidar-offset", type=float, default=0.0, help="deg CCW from the robot's forward to the LiDAR's 0")

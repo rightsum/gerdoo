@@ -230,17 +230,29 @@
 
     // VR teleop overlay: what teleopd asked for (state.vr), redrawn every second for the countdown.
     let vr = {};
+    let failedHidden = false, overlayAction = null;
     function drawVr() {
       const el = document.getElementById('vr-overlay');
       const now = Date.now() / 1000;
+      const digits = (x, n) => String(x || '').replace(/[^0-9]/g, '').slice(0, n);
       let html = '';
+      overlayAction = null;
       if (vr.pair_code && (vr.pair_until || 0) > now) {
-        const c = String(vr.pair_code).replace(/[^0-9]/g, '').slice(0, 6);
+        const c = digits(vr.pair_code, 6);
         const left = Math.max(0, Math.round(vr.pair_until - now));
         html = `<div>Pair the VR headset: type this code</div><div class="code">${c.slice(0, 3)} ${c.slice(3)}</div>` +
                `<div class="small">${left} s</div>`;
-      } else if (vr.paired && vr.paired_at && now - vr.paired_at < 10) {
-        html = '<div>Headset paired</div>';
+        failedHidden = false;
+      } else if (vr.pair_request && (vr.pair_request_until || 0) > now) {
+        // A headset on the network asked. Only a tap here shows a code (nobody can pair from the network alone).
+        html = '<div>A VR headset wants to pair</div><div class="small">Tap here to show its code</div>';
+        overlayAction = () => fetch('/api/vr/pair', {method: 'POST'});
+      } else if (vr.paired && vr.paired_at && now - vr.paired_at < 30) {
+        const fp = digits(vr.headset_fp, 4);
+        html = `<div>Headset ${fp} paired</div><div class="small">The headset should show the same number, ${fp}</div>`;
+      } else if (vr.pair_failed && !failedHidden) {
+        html = '<div>Pairing stopped after 5 wrong codes</div><div class="small">Tap to dismiss</div>';
+        overlayAction = () => { failedHidden = true; drawVr(); };
       }
       if (vr.stopped) html = '<div>Stopped on the robot</div><div class="small">Hold the button to release</div>';
       el.innerHTML = html;
@@ -252,6 +264,9 @@
         vr.stopped ? 'Hold to release' : 'Hold to stop<br>VR control';
     }
     setInterval(drawVr, 1000);
+    document.getElementById('vr-overlay').addEventListener('click', () => {
+      if (overlayAction) overlayAction();
+    });
 
     // Press and hold 1.5 s: a brush against the screen does nothing; a deliberate hold stops VR (or releases it).
     (function () {

@@ -44,29 +44,43 @@ def request(code, nonce, k):
     return P.pack_pair_request(nonce, pem(k), code)
 
 
-def test_code_shown_on_discovery_and_key_delivered(rsa_key):
+def test_discovery_only_asks_the_screen_and_a_tap_opens_a_window(rsa_key):
+    """Phase 6 review C2: a broadcast from anyone on the network must not produce a code by itself."""
     svc, screen = service()
     svc.discover(0.0)
+    assert screen.shown == [{"pair_request": True, "pair_request_until": pytest.approx(screen.shown[0]["pair_request_until"])}]
+    assert not [d for d in screen.shown if d.get("pair_code")]
+    r = P.unpack_pair_reply(svc.handle_request(request("123456", b"w" * 16, rsa_key), 1.0))
+    assert r["status"] == P.PAIR_NO_WINDOW
+    svc.discover(5.0)                                    # asked again within 10 s: no second prompt
+    assert len(screen.shown) == 1
+
+
+def test_code_shown_after_a_tap_and_key_delivered(rsa_key):
+    svc, screen = service()
+    svc.open_window(0.0)
     code = screen.code
     assert len(code) == 6 and code.isdigit()
     r = P.unpack_pair_reply(svc.handle_request(request(code, b"n" * 16, rsa_key), 1.0))
     assert r["status"] == P.PAIR_OK and P.verify_pair_reply(r, code, b"n" * 16)
     assert rsa_key.decrypt(r["ciphertext"], padding.PKCS1v15()) == KEY
-    assert screen.shown[-1] == {"paired": True, "pair_code": None}          # the code leaves the screen
+    fp = P.key_fingerprint(pem(rsa_key))
+    assert screen.shown[-1] == {"paired": True, "pair_code": None, "headset_fp": fp}   # compare with the headset
 
 
 def test_a_used_code_is_gone(rsa_key):
     svc, screen = service()
-    svc.discover(0.0)
+    svc.open_window(0.0)
     code = screen.code
     svc.handle_request(request(code, b"a" * 16, rsa_key), 1.0)
     r = P.unpack_pair_reply(svc.handle_request(request(code, b"b" * 16, rsa_key), 2.0))
     assert r["status"] == P.PAIR_NO_WINDOW and not r["ciphertext"]
 
 
-def test_five_wrong_codes_make_a_new_code(rsa_key):
+def test_five_wrong_codes_close_pairing_until_the_next_tap(rsa_key):
+    """Phase 6 review C2: no automatic new code (that was unlimited guessing)."""
     svc, screen = service()
-    svc.discover(0.0)
+    svc.open_window(0.0)
     code = screen.code
     wrong = "000000" if code != "000000" else "111111"
     tries = []
@@ -75,14 +89,17 @@ def test_five_wrong_codes_make_a_new_code(rsa_key):
         assert r["status"] == P.PAIR_WRONG and not r["ciphertext"]
         tries.append(r["tries_left"])
     assert tries == [4, 3, 2, 1, 0]
-    assert len([d for d in screen.shown if d.get("pair_code")]) == 2                     # a fresh code is shown
+    assert len([d for d in screen.shown if d.get("pair_code")]) == 1                     # no fresh code
+    assert screen.shown[-1] == {"pair_code": None, "pair_failed": True}
     r = P.unpack_pair_reply(svc.handle_request(request(code, b"z" * 16, rsa_key), 2.0))
-    assert r["status"] != P.PAIR_OK                                                       # the old code is dead
+    assert r["status"] == P.PAIR_NO_WINDOW                                                 # closed
+    svc.open_window(3.0)                                                                   # a person taps again
+    assert len([d for d in screen.shown if d.get("pair_code")]) == 2
 
 
 def test_expired_window(rsa_key):
     svc, screen = service()
-    svc.discover(0.0)
+    svc.open_window(0.0)
     r = P.unpack_pair_reply(svc.handle_request(request(screen.code, b"e" * 16, rsa_key), 121.0))
     assert r["status"] == P.PAIR_NO_WINDOW
 
@@ -95,7 +112,7 @@ def test_no_window_without_discovery(rsa_key):
 
 def test_replayed_request_is_refused(rsa_key):
     svc, screen = service()
-    svc.discover(0.0)
+    svc.open_window(0.0)
     code = screen.code
     wrong = "000000" if code != "000000" else "111111"
     req = request(wrong, b"r" * 16, rsa_key)
@@ -104,12 +121,17 @@ def test_replayed_request_is_refused(rsa_key):
     assert r["status"] == P.PAIR_NO_WINDOW and r["tries_left"] == 0      # a seen nonce: no answer about the code
 
 
-def test_rediscovery_keeps_the_open_code(rsa_key):
+def test_a_second_tap_keeps_the_open_code(rsa_key):
     svc, screen = service()
-    svc.discover(0.0)
+    svc.open_window(0.0)
     code = screen.code
-    svc.discover(10.0)
+    svc.open_window(10.0)
     assert screen.code == code and len([d for d in screen.shown if d.get("pair_code")]) == 1
+
+
+def test_fingerprint_is_four_digits():
+    fp = P.key_fingerprint(b"-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----\n")
+    assert len(fp) == 4 and fp.isdigit()
 
 
 def test_wire_formats(rsa_key):
@@ -137,6 +159,8 @@ def test_core_answers_discovery_and_pairing(rsa_key):
     out = core.tick(0.01)
     hello = [(d, a) for d, a in out if d[:4] == b"GDD2"]
     assert hello and hello[0][1] == ("192.0.2.20", 47110) and P.unpack_robot_hello(hello[0][0]) == ("Gerdoo", 47100)
+    assert screen.shown and screen.shown[0].get("pair_request")
+    core.on_local(b"GDX1pair", 0.2)                        # a person tapped "Pair" on the touchscreen
     core.on_packet(request(screen.code, b"k" * 16, rsa_key), addr, 0.5)
     out = core.tick(0.52)
     reply = [P.unpack_pair_reply(d) for d, a in out if d[:4] == b"GDR1"]
@@ -163,3 +187,11 @@ def test_screen_notifier_never_blocks():
     while not calls and time.monotonic() < end:
         time.sleep(0.01)
     assert calls == [("POST", "/api/vr/screen", {"pair_code": "123456"})]
+
+
+def test_without_a_touchscreen_discovery_opens_the_window():
+    """The simulator on the Mac has no touchscreen: the code goes to teleopd's console instead (dev only)."""
+    screen = Screen()
+    svc = PairingService(KEY, show=screen, auto_open=True)
+    svc.discover(0.0)
+    assert screen.code.isdigit()

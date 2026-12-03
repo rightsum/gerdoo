@@ -628,7 +628,7 @@ def test_stop_on_the_robot_ends_vr_control(rig, world):
     shown = []
     s.core = TeleopCore(ServerConfig(), s.robot, rig, KEY, screen=shown.append)
     s.run(0.3)
-    assert {"live": True} in shown                                   # the touchscreen offers the stop
+    assert {"live": True, "stopped": False} in shown                 # the touchscreen offers the stop
     s.press(P.B_A)
     s.core.on_local(b"GDX1stop", s.t)
     s.run(0.1)
@@ -662,3 +662,31 @@ def test_server_listens_for_the_stop_on_localhost(rig, world):
         await task
         return srv.core.stopped
     assert asyncio.run(main())
+
+
+def test_a_menu_page_error_never_stops_the_loop(rig, world):
+    """Phase 6 review I1: whatever the panel proxy does, the 100 Hz tick goes on."""
+    class Broken(FakePanel):
+        def pages(self):
+            raise TypeError("unsupported format string passed to NoneType.__format__")
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(), s.robot, rig, KEY, panel=Broken())
+    s.run(1.0)
+    assert s.hs.last is not None
+
+
+def test_screen_state_is_reposted(rig, world):
+    """Phase 6 review I3: robot-face forgets on restart and posts can fail; teleopd repeats live/stopped."""
+    s = Sim(rig, world)
+    shown = []
+    s.core = TeleopCore(ServerConfig(), s.robot, rig, KEY, screen=shown.append)
+    s.run(10.0)
+    posts = [d for d in shown if "live" in d and "stopped" in d]
+    assert len(posts) >= 3 and posts[-1] == {"live": True, "stopped": False}
+
+
+def test_core_can_start_stopped(rig, world):
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(), s.robot, rig, KEY, stopped=True)
+    s.run(0.3)
+    assert s.hs.last.flags & P.S_STOPPED and s.hs.last.mode == int(Mode.LIMP)

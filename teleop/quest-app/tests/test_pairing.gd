@@ -92,3 +92,21 @@ func test_keypad_builds_a_code() -> void:
 	T.eq(k.code, "", "delete")
 	k.panel.free()
 	k.free()
+
+
+func test_fingerprint_matches_python() -> void:
+	var j := _json("pair_request")
+	T.eq(GProto.key_fingerprint(j.pub_pem.to_utf8_buffer()), j.fingerprint, "same 4 digits on both sides")
+
+
+func test_first_robot_is_pinned_and_the_fingerprint_shown() -> void:
+	var j := _json("pair_request")
+	var p := Pairing.new()
+	p.key_override = _test_key()
+	p.start(false)
+	p.on_packet(_bytes("robot_hello"), "192.0.2.30")
+	p.on_packet(_bytes("robot_hello"), "192.0.2.99")      # another device answering the broadcast
+	T.eq(p.robot_host, "192.0.2.30", "the first answer is kept")
+	T.ok("192.0.2.30" in p.message, "the robot's address is shown")
+	T.ok(j.fingerprint in p.message, "this headset's fingerprint is shown before the code is typed")
+	p.free()

@@ -59,7 +59,7 @@ class TeleopCore:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
                  dataset: str = "", panel=None, pairing=None, robot_name: str = "Gerdoo", screen=None,
-                 latency_csv=None):
+                 latency_csv=None, stopped: bool = False):
         self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
         self.ctrl_gap = Percentiles()   # milliseconds between accepted control packets (spec 6.12)
         self.loop_late = Percentiles()  # how late each tick ran (TeleopServer fills it)
@@ -68,7 +68,7 @@ class TeleopCore:
             self._csv = open(latency_csv, "w", buffering=1 << 16)
             self._csv.write("t,head_pan_target,neck_pan\n")
         self.screen = screen       # callable(dict): what the robot's touchscreen shows (live session, stop)
-        self.stopped = False       # stopped on the touchscreen until released there
+        self.stopped = stopped     # stopped on the touchscreen until released there
         self.live = False
         self.pairing = pairing     # pairing_service.PairingService: a code on the robot's screen (phase 6)
         self.robot_name = robot_name
@@ -149,7 +149,9 @@ class TeleopCore:
 
     # ---------- the robot's touchscreen (robot-face over 127.0.0.1) ----------
     def on_local(self, data: bytes, now: float) -> None:
-        if data == b"GDX1stop":
+        if data == b"GDX1pair" and self.pairing is not None:   # a person tapped "Pair" on the touchscreen
+            self.pairing.open_window(now)
+        elif data == b"GDX1stop":
             self.stopped = True
         elif data == b"GDX1resume":
             self.stopped = False
@@ -277,8 +279,10 @@ class TeleopCore:
             r_click=bool(edges & P.B_RCLICK), sticks_centered=sticks, hands_matched=hands_matched,
             hands_still=hands_still, arms_at_target=at_target, max_servo_temp_c=rs.max_servo_temp_c,
             battery=rs.battery, fold=bool(edges & P.B_FOLD), stopped=self.stopped))
-        if link_ok != self.live and self.screen is not None:
-            self.screen({"live": link_ok})   # the touchscreen shows its hold-to-stop while someone drives
+        if self.screen is not None and (link_ok != self.live or self.tick_n % 300 == 1):
+            # the touchscreen shows its hold-to-stop while someone drives; repeated every 3 s because
+            # robot-face forgets on a restart and a post can fail
+            self.screen({"live": link_ok, "stopped": self.stopped})
         self.live = link_ok
         if o.recenter and c is not None and head_ok:
             self.frame.recenter(c.head_pos, c.head_quat)
@@ -377,9 +381,12 @@ class TeleopCore:
         if self.tick_n % 2 == 0:
             out.append((self._state(now, rs, o, match, grips, assist), (self.client_ip, cfg.app_state_port)))
         if self.tick_n % 25 == 0 and self.panel is not None:
-            m = self._menu_page()
-            if m is not None:
-                out.append((P.pack_menu(m, self.key), (self.client_ip, cfg.app_state_port)))
+            try:
+                m = self._menu_page()
+                if m is not None:
+                    out.append((P.pack_menu(m, self.key), (self.client_ip, cfg.app_state_port)))
+            except Exception:  # noqa: BLE001  (the menu must never stop the control loop)
+                pass
         if self.tick_n % 100 == 0 and self.recorder is not None:
             self.tasks_seq += 1
             out.append((P.pack_tasks(P.TasksPacket(self.tasks_seq, self.dataset, self.tasks), self.key),
@@ -540,11 +547,11 @@ class _LocalProto(asyncio.DatagramProtocol):
 class TeleopServer:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
-                 dataset: str = "", panel=None, pairing=None, screen=None, latency_csv=None):
+                 dataset: str = "", panel=None, pairing=None, screen=None, latency_csv=None, stopped=False):
         self.cfg = cfg
         self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera, wrist_cams=wrist_cams,
                                lidar=lidar, recorder=recorder, tasks=tasks, dataset=dataset, panel=panel,
-                               pairing=pairing, screen=screen, latency_csv=latency_csv)
+                               pairing=pairing, screen=screen, latency_csv=latency_csv, stopped=stopped)
         self.port: int | None = None
         self.local_port: int | None = None
 

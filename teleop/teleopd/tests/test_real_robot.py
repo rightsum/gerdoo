@@ -213,3 +213,13 @@ def test_fake_clamps_linearly_like_the_firmware():
     fake = FakeTeensy(neck_limits={21: (500, 3596), 22: (1877, 2389)})
     fake.pos[21] = 600.0
     assert fake._clamp(21, 3500) == pytest.approx(660.0)
+
+
+def test_a_late_tick_is_not_a_robot_link_loss():
+    """Phase 6 review I2: STATE frames that arrived during a 150 ms stall count when the next tick asks."""
+    clock, fake, robot = rig(neck=True)
+    run(clock, fake, robot, targets(neck=(0.1, 0.0), rearm=True), 0.3)
+    fake.advance(0.15)                       # the loop was busy; the Teensy kept answering
+    clock.t += 0.15
+    robot.state()
+    assert robot.link_ok

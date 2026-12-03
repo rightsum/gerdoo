@@ -294,3 +294,22 @@ def test_a_failed_save_is_offered_again_after_the_next_episode(tmp_path):
     assert wait(lambda: len(w.saved) == 1)
     rec.poll(t)
     assert rec.state == RecState.PENDING and rec.task == "first"
+
+
+def test_first_b_into_a_new_dataset_is_quick_in_a_fresh_process(tmp_path):
+    """Phase 6 review I2: imports and the dataset happen when the Recorder is made, not on the first B."""
+    import subprocess
+    import sys
+    code = f"""
+import io, time
+from PIL import Image
+from teleopd.recording import Recorder
+rec = Recorder({str(tmp_path / 'new-ds')!r}, ["head"])
+b = io.BytesIO(); Image.new("RGB", (64, 48)).save(b, "JPEG")
+rec.offer_frame("head", 0.0, b.getvalue())
+t0 = time.perf_counter(); msg = rec.start(0.0, "t"); dt = time.perf_counter() - t0
+print(msg, round(dt * 1000, 1))
+"""
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, cwd=".")
+    msg, ms = out.stdout.split()
+    assert msg == "None" and float(ms) < 20.0, out.stdout + out.stderr

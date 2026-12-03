@@ -418,6 +418,12 @@ def unpack_pair_reply(b: bytes) -> dict:
             "ciphertext": b[_PAIRR.size:_PAIRR.size + n], "mac": b[-32:]}
 
 
+def key_fingerprint(pem: bytes) -> str:
+    """4 digits from the headset's public key, shown on the robot's screen and in the headset to compare."""
+    d = hashlib.sha256(pem).digest()
+    return f"{((d[0] << 8) | d[1]) % 10000:04d}"
+
+
 def verify_pair_reply(r: dict, code: str, nonce_a: bytes) -> bool:
     return r["nonce"] == nonce_a and hmac.compare_digest(r["mac"], _code_mac(code, b"GDR1" + nonce_a + r["ciphertext"]))
 

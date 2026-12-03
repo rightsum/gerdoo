@@ -105,3 +105,16 @@ def test_unknown_page_or_item_is_ignored():
     time.sleep(0.2)
     assert not [c for c in f.calls if c[0] == "POST"]
     p.close()
+
+
+def test_battery_nulls_before_the_first_reading():
+    """Phase 6 review I1: the battery bridge writes null voltage/percent until its first reading."""
+    flask = dict(FLASK)
+    flask["/api/battery"] = {"main_battery": {"voltage": None, "percent": None}, "jetson_battery": None}
+
+    def http(method, path, body=None):
+        return 200, flask.get(path, {})
+    p = PanelProxy(http=http, poll_s=0.05)
+    assert wait(lambda: p.pages()["Battery"]["items"])
+    assert item(p.pages()["Battery"]["items"], "Motor pack")["value"] == "unknown"
+    p.close()

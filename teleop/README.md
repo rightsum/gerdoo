@@ -44,12 +44,15 @@ adb push pair.cfg /sdcard/Android/data/org.gerdoo.teleop/files/pair.cfg   # then
 The pairing key lives in `~/.config/gerdoo/teleop_key` (mode 600) and in the app's private files. Never commit
 `pair.cfg` (it is git-ignored).
 
-**Pairing without a cable (phase 6):** an app with no `pair.cfg` looks for Gerdoo on the network by itself; the
-robot's touchscreen shows a 6-digit code for 2 minutes (teleopd also prints it, which is how the simulator shows
-it); type it on the keypad in the headset. The key then travels encrypted to a key the headset made for this
-pairing, and both sides check it with the code. Five wrong codes make a new code; a used or expired code is gone.
-The touchscreen says "Headset paired" afterwards: if it says so and your headset did not pair, someone else did
-(re-key with a new `~/.config/gerdoo/teleop_key` and pair again). The `adb push pair.cfg` route above still works.
+**Pairing without a cable (phase 6):** an app with no `pair.cfg` looks for Gerdoo on the network by itself and
+shows the robot's address and **this headset's 4-digit number**. The robot's touchscreen says "A VR headset wants
+to pair": **tap it** (nothing on the network can make a code appear by itself), and it shows a 6-digit code for
+2 minutes; type it on the headset's keypad. The key then travels encrypted to a key the headset made for this
+pairing, and both sides check it with the code. Afterwards the touchscreen says "Headset 1234 paired": **the
+number must match the one in the headset.** If it does not, someone else paired: make a new
+`~/.config/gerdoo/teleop_key`, restart teleopd and pair again. Five wrong codes stop pairing until the next tap; a
+used or expired code is gone. Without the touchscreen (the simulator, or `--no-screen`) a code appears on the
+headset's request and teleopd prints it. The `adb push pair.cfg` route above still works.
 
 ## Build and install the app
 
@@ -190,8 +193,9 @@ points at a running robot-face.
 While someone drives Gerdoo from the headset, the touchscreen shows a red round button. **Press and hold it for
 1.5 s**: the Teensy turns every servo off and latches (`RT STOP`), the wheels stop, VR control ends and the headset
 shows "Stopped on the robot". The same button then says "Hold to release": holding it releases the Teensy
-(`RT RESUME`); the operator presses X (arms) or A (neck) to start again. It works when teleopd is down too (the
-panel sends `RT STOP` to the Teensy itself).
+(`RT RESUME`; if the Teensy does not answer, the stop stays on the screen); the operator presses X (arms) or A
+(neck) to start again. It works when teleopd is down too (the panel sends `RT STOP` to the Teensy itself), and a
+teleopd that starts while the Teensy is latched starts stopped and waits for the release.
 
 ## Battery (phase 6)
 

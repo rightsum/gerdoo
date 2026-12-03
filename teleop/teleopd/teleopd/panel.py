@@ -63,7 +63,14 @@ class PanelProxy:
             now = time.monotonic()
             waiting = {p: any(r in self._failed or now - self._ok_at.get(r, -1e9) > self.stale_s for r in ROUTES[p])
                        for p in PAGES}
-        return {p: {"items": self._items(p, c), "waiting": waiting[p]} for p in PAGES}
+        out = {}
+        for p in PAGES:
+            try:
+                items = self._items(p, c)
+            except Exception:  # noqa: BLE001  (an odd reply from Flask: that page waits, nothing else breaks)
+                items, waiting[p] = [], True
+            out[p] = {"items": items, "waiting": waiting[p]}
+        return out
 
     def close(self) -> None:
         self._running = False
@@ -120,7 +127,11 @@ class PanelProxy:
                 return []
 
             def line(x):
-                return "unknown" if not x else f"{x.get('voltage', 0):.1f} V · {x.get('percent', 0):.0f} %"
+                v = x.get("voltage") if isinstance(x, dict) else None
+                pct = x.get("percent") if isinstance(x, dict) else None
+                if not isinstance(v, (int, float)) or not isinstance(pct, (int, float)):
+                    return "unknown"       # the bridge writes nulls until its first reading
+                return f"{v:.1f} V · {pct:.0f} %"
             return [{"id": 1, "kind": "text", "label": "Motor pack", "value": line(b.get("main_battery"))},
                     {"id": 2, "kind": "text", "label": "Jetson", "value": line(b.get("jetson_battery"))}]
         return []

@@ -223,6 +223,7 @@ class RealRobot:
             self._sent_at.pop(next(iter(self._sent_at)))
 
     def state(self) -> RobotState:
+        self._poll()   # frames that arrived while the loop was busy count: a late tick is not a link loss
         s = self.last
         fold = {"L": FOLD_L, "R": FOLD_R}
         arm_q = {g: np.array([self.rad.get(f"{g}_j{k}", fold[g][k - 1]) for k in range(1, 8)]) for g in ("L", "R")}

@@ -162,3 +162,40 @@ def test_panel_flags():
     p.close()
     a.no_panel = True
     assert build_panel(a, sim=False) is None
+
+
+def test_no_panel_keeps_the_touchscreen():
+    """Phase 6 review I3: --no-panel drops the menu pages, not the stop button and pairing code (--no-screen)."""
+    import argparse
+
+    from teleopd.__main__ import build_screen
+    a = argparse.Namespace(panel_url=None, no_panel=True, no_screen=False)
+    assert build_screen(a, sim=False) is not None
+    a.no_screen = True
+    assert build_screen(a, sim=False) is None
+
+
+def test_start_while_the_touchscreen_stop_holds_the_teensy():
+    """Phase 6 review I4: a latched Teensy sends no STATE; teleopd starts stopped instead of crash-looping."""
+    from teleopd.__main__ import robot_start_state
+
+    class Robot:
+        def __init__(self, ready):
+            self.ready = ready
+
+        def wait_ready(self, timeout):
+            return self.ready
+
+    def status(latched):
+        def http(method, path, body=None):
+            assert (method, path) == ("GET", "/api/vr/status")
+            return 200, {"latched": latched, "stopped": latched}
+        return http
+
+    def down(method, path, body=None):
+        raise OSError("connection refused")
+    assert robot_start_state(Robot(True), 0.1, status(True)) == "ready"
+    assert robot_start_state(Robot(False), 0.1, status(True)) == "stopped"
+    assert robot_start_state(Robot(False), 0.1, status(False)) == "absent"
+    assert robot_start_state(Robot(False), 0.1, down) == "absent"
+    assert robot_start_state(Robot(False), 0.1, None) == "absent"

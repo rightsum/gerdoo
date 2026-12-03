@@ -216,6 +216,15 @@ static func unpack_pair_reply(b: PackedByteArray) -> Dictionary:
 		"mac": b.slice(b.size() - 32)}
 
 
+## 4 digits from a public key, shown in the headset and on the robot's screen to compare (teleopd key_fingerprint).
+static func key_fingerprint(pem: PackedByteArray) -> String:
+	var h := HashingContext.new()
+	h.start(HashingContext.HASH_SHA256)
+	h.update(pem)
+	var d := h.finish()
+	return "%04d" % (((d[0] << 8) | d[1]) % 10000)
+
+
 static func verify_pair_reply(r: Dictionary, code: String, nonce: PackedByteArray) -> bool:
 	var signed := "GDR1".to_ascii_buffer()
 	signed.append_array(nonce)

@@ -124,11 +124,13 @@ def save_state(state):
 
 # --- Pub/sub for Server-Sent Events ---------------------------------------
 def broadcast(payload):
+    """To every SSE subscriber; the VR keys (a pairing code among them) only to the kiosk on this machine."""
+    lan = {k: v for k, v in payload.items() if k != "vr"}
     dead = []
     with _sub_lock:
         for q in _subscribers:
             try:
-                q.put_nowait(payload)
+                q.put_nowait(payload if getattr(q, "local", False) else lan)
             except queue.Full:
                 dead.append(q)
         for q in dead:
@@ -200,7 +202,8 @@ def face():
 # In memory only: a restart clears it, and it is never written to state.json.
 _vr = {}
 _vr_lock = threading.Lock()
-VR_KEYS = ("pair_code", "pair_until", "paired", "live", "stopped")
+VR_KEYS = ("pair_code", "pair_until", "paired", "live", "stopped", "pair_request", "pair_request_until",
+           "pair_failed", "headset_fp")
 
 
 def vr_state():
@@ -210,7 +213,8 @@ def vr_state():
 
 @app.route("/api/state")
 def api_state():
-    return jsonify({**load_state(), "vr": vr_state()})
+    """Public: mood and colour. The VR keys (a pairing code) only for this machine (the kiosk, teleopd)."""
+    return jsonify({**load_state(), "vr": vr_state()} if local_only() else load_state())
 
 
 VR_CONTROL_PORT = 47121   # teleopd listens here on 127.0.0.1 for the touchscreen's stop / resume
@@ -232,6 +236,30 @@ def _vr_set(**kv):
         out = dict(_vr)
     broadcast({**load_state(), "vr": out})
     return out
+
+
+@app.route("/api/vr/status")
+def api_vr_status():
+    """For teleopd at start (localhost): is the Teensy latched by a touchscreen stop (RT STATUS latched=1)?"""
+    if not local_only():
+        return jsonify(error="local only"), 403
+    latched = None
+    try:
+        line = teensy.send("RT STATUS", lambda l: l.startswith("RT active="), timeout=1.5)
+        if line:
+            latched = " latched=1" in line
+    except teensy.TeensyError:
+        pass
+    return jsonify(latched=latched, stopped=bool(vr_state().get("stopped")))
+
+
+@app.route("/api/vr/pair", methods=["POST"])
+def api_vr_pair():
+    """A tap on "Pair" on the touchscreen: only then does teleopd show a pairing code."""
+    if not local_only():
+        return jsonify(error="local only"), 403
+    _tell_teleopd(b"GDX1pair")
+    return jsonify(ok=True)
 
 
 @app.route("/api/vr/stop", methods=["POST"])
@@ -259,11 +287,10 @@ def api_vr_resume():
         reply, err = None, str(e)
     else:
         err = None
+    if reply is None:   # the Teensy may still be latched: keep the stop (and its release button) showing
+        return jsonify(ok=False, error=err or "no reply from the Teensy", vr=vr_state()), 503
     _tell_teleopd(b"GDX1resume")
-    vr = _vr_set(stopped=False)
-    if reply is None:
-        return jsonify(ok=False, error=err or "no reply from the Teensy", vr=vr), 503
-    return jsonify(ok=True, reply=reply, vr=vr)
+    return jsonify(ok=True, reply=reply, vr=_vr_set(stopped=False))
 
 
 @app.route("/api/vr/screen", methods=["POST"])
@@ -283,15 +310,23 @@ def api_vr_screen():
     return jsonify(vr=out)
 
 
+def sse_prime(local: bool) -> dict:
+    """The first SSE message: the current state, with the VR keys for the local kiosk only."""
+    return {**load_state(), "vr": vr_state()} if local else load_state()
+
+
 @app.route("/api/events")
 def api_events():
+    local = local_only()
+
     def stream():
         q = queue.Queue(maxsize=10)
+        q.local = local
         with _sub_lock:
             _subscribers.add(q)
         try:
             # Prime the connection with the current state.
-            yield "data: " + json.dumps(load_state()) + "\n\n"
+            yield "data: " + json.dumps(sse_prime(local)) + "\n\n"
             while True:
                 try:
                     payload = q.get(timeout=20)

@@ -20,6 +20,7 @@ var message := ""
 var robot_host := ""
 var robot_port := ROBOT_PORT
 var nonce := PackedByteArray()
+var fingerprint := ""
 var cfg_path := "user://pair.cfg"
 var key_override: CryptoKey   # tests
 var nonce_override := PackedByteArray()   # tests
@@ -69,12 +70,14 @@ func on_packet(b: PackedByteArray, ip: String) -> void:
 	var magic := b.slice(0, 4).get_string_from_ascii()
 	if magic == "GDD2" and state in [DISCOVERING, CODE_ENTRY]:
 		var h := GProto.unpack_robot_hello(b)
-		if h.is_empty():
-			return
+		if h.is_empty() or (robot_host != "" and ip != robot_host):
+			return   # the first robot that answered is kept: another device answering cannot take over
 		robot_host = ip
 		robot_port = int(h.port)
 		if state == DISCOVERING:
-			_to(CODE_ENTRY, "Type the code on %s's screen" % h.name)
+			_ensure_key()   # once (a short pause): its fingerprint is shown before the code is typed
+			_to(CODE_ENTRY, "On %s's screen (%s), tap Pair, then type the code. This headset: %s" % [h.name,
+				robot_host, fingerprint])
 	elif magic == "GDR1" and state == WAITING and ip == robot_host:
 		var r := GProto.unpack_pair_reply(b)
 		if r.is_empty() or r.nonce != nonce:
@@ -84,14 +87,14 @@ func on_packet(b: PackedByteArray, ip: String) -> void:
 			if k.size() == 32:
 				_write_cfg(k)
 				_udp.close()
-				_to(DONE, "Paired with Gerdoo")
+				_to(DONE, "Paired with Gerdoo at %s. Its screen should say headset %s." % [robot_host, fingerprint])
 				paired.emit()
 				return
 			_to(CODE_ENTRY, "Pairing failed. Try again.")
 		elif int(r.status) == 1:
-			_to(CODE_ENTRY, "Wrong code: %d tries left" % int(r.tries_left))
+			_to(CODE_ENTRY, "Wrong code: %d tries left. This headset: %s" % [int(r.tries_left), fingerprint])
 		else:
-			_to(DISCOVERING, "That code is no longer valid: Gerdoo shows a new one")
+			_to(CODE_ENTRY, "No code is open: tap Pair on Gerdoo's screen again. This headset: %s" % fingerprint)
 
 
 ## Sends the pairing request for a typed code; returns its bytes (for tests).
@@ -99,8 +102,7 @@ func submit_code(code: String) -> PackedByteArray:
 	if robot_host == "":
 		return PackedByteArray()
 	_code = code
-	if _key == null:
-		_key = key_override if key_override else Crypto.new().generate_rsa(2048)
+	_ensure_key()
 	nonce = nonce_override if nonce_override.size() == 16 else Crypto.new().generate_random_bytes(16)
 	var req := GProto.pack_pair_request(nonce, _key.save_to_string(true).to_utf8_buffer(), code)
 	if _udp.is_bound():
@@ -109,6 +111,12 @@ func submit_code(code: String) -> PackedByteArray:
 	_sent_ms = Time.get_ticks_msec()
 	_to(WAITING, "Pairing…")
 	return req
+
+
+func _ensure_key() -> void:
+	if _key == null:
+		_key = key_override if key_override else Crypto.new().generate_rsa(2048)
+		fingerprint = GProto.key_fingerprint(_key.save_to_string(true).to_utf8_buffer())
 
 
 func _write_cfg(k: PackedByteArray) -> void:

@@ -82,6 +82,13 @@ class Recorder:
         self._write = write_file
         self._files: queue.Queue = queue.Queue(maxsize=file_queue)
         self._jobs: queue.Queue = queue.Queue()
+        try:   # first use of these must not happen on the 100 Hz loop (the first B of a run)
+            import pandas  # noqa: F401
+            import pyarrow  # noqa: F401
+            from PIL import Image, JpegImagePlugin  # noqa: F401
+            Image.init()
+        except ImportError:
+            pass
         self.writer = None
         self._writer_sizes = DatasetWriter.cameras_of(self.dir)    # an existing dataset: open it now, off the loop
         if self._writer_sizes is not None:
@@ -125,7 +132,7 @@ class Recorder:
             for c in self.cameras:
                 (ep_dir / c).mkdir(parents=True, exist_ok=True)
             meta = json.dumps({"task": task, "cameras": sizes, "fps": self.fps, "started": time.time()}).encode()
-            _atomic(ep_dir / "meta.json", lambda f: f.write(meta))
+            self._jobs.put(("meta", ep_dir, meta))         # fsynced off the loop
         except DatasetMismatch as e:
             return f"Not recording: {e}"
         except OSError as e:
@@ -302,7 +309,9 @@ class Recorder:
         while True:
             kind, d, payload = self._jobs.get()
             try:
-                if kind == "rows":
+                if kind == "meta":
+                    _atomic(d / "meta.json", lambda f: f.write(payload))
+                elif kind == "rows":
                     self._write_rows(d, payload)
                 elif kind == "discard":
                     self._wait_frames(d)
