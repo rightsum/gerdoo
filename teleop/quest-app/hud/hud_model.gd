@@ -17,6 +17,8 @@ static func pills(s: Dictionary, rtt_ms: float) -> Array:
 		return [{"text": "no link", "tone": "muted"}]
 	var mode: int = s.get("mode", 0)
 	var out := []
+	if int(s.get("flags", 0)) & 128:   # S_STOPPED: someone held the robot's screen
+		out.append({"text": "Stopped on the robot", "tone": "rec"})
 	out.append({"text": "Simulator", "tone": "muted"} if int(s.get("flags", 0)) & 4 else {"text": "Robot", "tone": "arms"})
 	var rec := rec_pill(s)
 	if not rec.is_empty():

@@ -79,3 +79,9 @@ func test_pills_recording() -> void:
 	p = HudModel.pills({"mode": 0, "flags": 0, "rec_state": 0, "rec_saving": 2}, 18.0)
 	T.eq(p[1].text, "Saving 2", "encodes still running")
 	T.eq(p[1].tone, "plain", "saving is plain")
+
+
+func test_stopped_on_the_robot_pill() -> void:
+	var p := HudModel.pills({"mode": 0, "flags": 128, "battery_pct": 90}, 20.0)
+	T.eq(p[0].text, "Stopped on the robot", "first pill")
+	T.eq(p[0].tone, "rec", "red")

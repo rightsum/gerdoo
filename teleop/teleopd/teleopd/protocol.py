@@ -138,6 +138,7 @@ class StatePacket:
 
 
 S_LEFT_AVAIL, S_RIGHT_AVAIL, S_SIM, S_X_BLOCKED, S_DRIVE_BLOCKED, S_CLAMPED_L, S_CLAMPED_R = 1, 2, 4, 8, 16, 32, 64
+S_STOPPED = 128   # stopped on the robot's touchscreen (phase 6)
 
 
 def _note_bytes(note: str) -> bytes:

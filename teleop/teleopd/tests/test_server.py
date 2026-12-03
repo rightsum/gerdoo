@@ -620,3 +620,45 @@ def test_a_recorder_error_never_stops_the_loop(rig, world, tmp_path):
     s.press(P.B_B)
     s.run(0.2)
     assert s.hs.last is not None and s.hs.last.rec_state == 0
+
+
+def test_stop_on_the_robot_ends_vr_control(rig, world):
+    """Phase 6: Flask's hold-to-stop tells teleopd over localhost (GDX1); the headset sees the stop."""
+    s = Sim(rig, world)
+    shown = []
+    s.core = TeleopCore(ServerConfig(), s.robot, rig, KEY, screen=shown.append)
+    s.run(0.3)
+    assert {"live": True} in shown                                   # the touchscreen offers the stop
+    s.press(P.B_A)
+    s.core.on_local(b"GDX1stop", s.t)
+    s.run(0.1)
+    st = s.hs.last
+    assert st.flags & P.S_STOPPED and st.mode == int(Mode.LIMP) and st.neck_follow == 0
+    s.press(P.B_X)
+    assert s.hs.last.mode == int(Mode.LIMP)                          # refused while stopped
+    s.core.on_local(b"GDX1resume", s.t)
+    s.run(0.1)
+    assert not s.hs.last.flags & P.S_STOPPED
+    s.press(P.B_X)
+    assert s.hs.last.mode != int(Mode.LIMP)
+    s.core.on_local(b"garbage", s.t)                                 # anything else is ignored
+
+
+def test_server_listens_for_the_stop_on_localhost(rig, world):
+    async def main():
+        srv = TeleopServer(ServerConfig(bind="127.0.0.1", port=0, local_port=0), SimRobot(world, rig), rig, KEY)
+        stop = asyncio.Event()
+        task = asyncio.create_task(srv.run(stop))
+        while srv.local_port is None:
+            await asyncio.sleep(0.01)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.sendto(b"GDX1stop", ("127.0.0.1", srv.local_port))
+        s.close()
+        for _ in range(50):
+            if srv.core.stopped:
+                break
+            await asyncio.sleep(0.01)
+        stop.set()
+        await task
+        return srv.core.stopped
+    assert asyncio.run(main())

@@ -15,6 +15,7 @@ import json
 import os
 import time
 import queue
+import socket
 import subprocess
 import threading
 
@@ -210,6 +211,59 @@ def vr_state():
 @app.route("/api/state")
 def api_state():
     return jsonify({**load_state(), "vr": vr_state()})
+
+
+VR_CONTROL_PORT = 47121   # teleopd listens here on 127.0.0.1 for the touchscreen's stop / resume
+
+
+def _tell_teleopd(msg: bytes) -> None:
+    """Best effort: if teleopd is down the Teensy's RT STOP still holds everything limp."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.sendto(msg, ("127.0.0.1", VR_CONTROL_PORT))
+        s.close()
+    except OSError:
+        pass
+
+
+def _vr_set(**kv):
+    with _vr_lock:
+        _vr.update(kv)
+        out = dict(_vr)
+    broadcast({**load_state(), "vr": out})
+    return out
+
+
+@app.route("/api/vr/stop", methods=["POST"])
+def api_vr_stop():
+    """The touchscreen's hold-to-stop (spec 6.10): VR control ends and the Teensy goes limp and latched."""
+    if not local_only():
+        return jsonify(error="local only"), 403
+    _tell_teleopd(b"GDX1stop")
+    vr = _vr_set(stopped=True)
+    try:
+        reply = teensy.send("RT STOP", lambda line: line.startswith("RT STOP"), timeout=3.0)
+    except teensy.TeensyError as e:
+        return jsonify(ok=False, error=str(e), vr=vr), 503
+    return jsonify(ok=reply is not None, reply=reply, vr=vr), (200 if reply else 503)
+
+
+@app.route("/api/vr/resume", methods=["POST"])
+def api_vr_resume():
+    """Release the touchscreen stop: the Teensy accepts frames again; the operator re-arms with X / A."""
+    if not local_only():
+        return jsonify(error="local only"), 403
+    try:
+        reply = teensy.send("RT RESUME", lambda line: line.startswith("RT RESUME"), timeout=3.0)
+    except teensy.TeensyError as e:
+        reply, err = None, str(e)
+    else:
+        err = None
+    _tell_teleopd(b"GDX1resume")
+    vr = _vr_set(stopped=False)
+    if reply is None:
+        return jsonify(ok=False, error=err or "no reply from the Teensy", vr=vr), 503
+    return jsonify(ok=True, reply=reply, vr=vr)
 
 
 @app.route("/api/vr/screen", methods=["POST"])

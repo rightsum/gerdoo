@@ -67,6 +67,8 @@ N_LOW_FOLD = Note(9, "Battery low: arms folding.")
 N_X_BLOCKED = Note(10, "Arms are locked until the battery is charged.")
 N_CHARGING = Note(11, "Charging: driving is off.")
 N_LOCKED = Note(12, "Battery: nothing can move.")
+N_STOPPED = Note(13, "Stopped on the robot. Someone must release it on the robot's screen.")
+N_RELEASED = Note(14, "Released on the robot: press X for the arms, A for the neck.")
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,7 @@ class Inputs:
     max_servo_temp_c: float
     battery: Battery
     fold: bool = False  # the menu's "Fold now": fold from any arms-out mode
+    stopped: bool = False  # the robot's touchscreen hold-to-stop (the Teensy is already limp and latched)
 
 
 @dataclass
@@ -117,6 +120,7 @@ class ModeMachine:
         self.drive_block = False
         self.started = False
         self.charging_noted = False
+        self.was_stopped = False
 
     def new_session(self) -> None:
         """A different headset session took over: nothing it does may inherit the old one's state."""
@@ -142,6 +146,20 @@ class ModeMachine:
         if not self.started:
             self.started = True
             notes.append(N_PRESS_A)
+
+        # the robot's touchscreen stop: everything limp and still until it is released there
+        if i.stopped:
+            if self.mode != Mode.LIMP:
+                self._go(Mode.LIMP, t)
+            self.neck_follow = False
+            self.drive_block = True
+            if not self.was_stopped:
+                notes.append(N_STOPPED)
+            self.was_stopped = True
+            return Outputs(Mode.LIMP, ArmCmd.LIMP, 0.0, NeckCmd.HOLD, False, False, True, False, 0.0, notes)
+        if self.was_stopped:
+            self.was_stopped = False
+            notes.append(N_RELEASED)
 
         locked = i.battery in LOCKED_BATTERY
         low = i.battery == Battery.LOW

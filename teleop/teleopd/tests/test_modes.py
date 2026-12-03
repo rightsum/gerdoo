@@ -234,3 +234,18 @@ def test_new_session_reset():
     out = r.step(0.01, sticks_centered=False)
     assert not out.neck_follow and not out.drive_allowed and "Press A" in texts(out)
     assert r.step(0.01).drive_allowed
+
+
+def test_stopped_on_the_robot():
+    """Phase 6: the touchscreen's hold-to-stop: limp at once, nothing starts, until it is released there."""
+    r = Run()
+    r.follow()
+    out = r.step(0.01, stopped=True)
+    assert out.mode == Mode.LIMP and out.arm == ArmCmd.LIMP and out.neck == NeckCmd.HOLD
+    assert not out.drive_allowed and out.x_blocked and not out.neck_follow
+    assert "Stopped on the robot" in texts(out)
+    assert r.step(0.01, stopped=True, x=True, a=True).mode == Mode.LIMP
+    assert not r.out.neck_follow and not r.out.notes                 # the note once
+    out = r.step(0.01)
+    assert "released" in texts(out).lower()
+    assert r.step(0.01, x=True).mode == Mode.UNFOLDING                # X works again

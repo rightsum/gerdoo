@@ -49,6 +49,17 @@
     #vr-overlay .code { font: 700 11vh/1.1 ui-monospace, monospace; letter-spacing: 0.12em; margin: 1vh 0; }
     #vr-overlay .small { font-size: 2.4vh; opacity: 0.75; }
 
+    /* ---- VR teleop: press and hold to stop (spec 6.10), top right, clear of the toolbar ---- */
+    #vr-stop {
+      position: fixed; right: 3vw; top: 4vh; width: 30vh; height: 30vh; border-radius: 50%;
+      display: none; z-index: 21; touch-action: none; user-select: none;
+      background: conic-gradient(#ff4d4d calc(var(--p, 0) * 1turn), rgba(120, 20, 20, 0.85) 0);
+      color: #fff; font: 700 3.4vh/1.15 ui-sans-serif, system-ui, sans-serif; text-align: center;
+      align-items: center; justify-content: center; border: 0.5vh solid rgba(255, 255, 255, 0.7);
+    }
+    #vr-stop.show { display: flex; }
+    #vr-stop.released { background: conic-gradient(#4dd2ff calc(var(--p, 0) * 1turn), rgba(10, 60, 90, 0.9) 0); }
+
     /* ---- Toolbar ---------------------------------------------------------
        Always present, in both face and video mode. It exists because the wake
        word cannot be heard over the robot's own speaker at volume, so touch is
@@ -139,6 +150,7 @@
 
   <div id="voice-caption"></div>
   <div id="vr-overlay"></div>
+  <div id="vr-stop"><span id="vr-stop-text">Hold to stop<br>VR control</span></div>
   <!-- Agent audio elements are appended here. A detached <audio> does not
        autoplay in Firefox, which is what the kiosk runs. Must live OUTSIDE the
        renderer branch — it is needed by both. -->
@@ -230,10 +242,35 @@
       } else if (vr.paired && vr.paired_at && now - vr.paired_at < 10) {
         html = '<div>Headset paired</div>';
       }
+      if (vr.stopped) html = '<div>Stopped on the robot</div><div class="small">Hold the button to release</div>';
       el.innerHTML = html;
       el.classList.toggle('show', html !== '');
+      const stop = document.getElementById('vr-stop');
+      stop.classList.toggle('show', !!(vr.live || vr.stopped));
+      stop.classList.toggle('released', !!vr.stopped);
+      document.getElementById('vr-stop-text').innerHTML =
+        vr.stopped ? 'Hold to release' : 'Hold to stop<br>VR control';
     }
     setInterval(drawVr, 1000);
+
+    // Press and hold 1.5 s: a brush against the screen does nothing; a deliberate hold stops VR (or releases it).
+    (function () {
+      const btn = document.getElementById('vr-stop');
+      const HOLD_MS = 1500;
+      let t0 = 0, raf = 0;
+      function reset() { cancelAnimationFrame(raf); raf = 0; btn.style.setProperty('--p', 0); }
+      function step() {
+        const p = Math.min(1, (performance.now() - t0) / HOLD_MS);
+        btn.style.setProperty('--p', p);
+        if (p < 1) { raf = requestAnimationFrame(step); return; }
+        reset();
+        fetch(vr.stopped ? '/api/vr/resume' : '/api/vr/stop', {method: 'POST'})
+          .catch((e) => jslog(`vr stop: ${(e && e.message) || e}`));
+      }
+      btn.addEventListener('pointerdown', (e) => { e.preventDefault(); t0 = performance.now(); reset();
+                                                   raf = requestAnimationFrame(step); });
+      for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) btn.addEventListener(ev, reset);
+    })();
 
     function apply(state) {
       if (!state) return;

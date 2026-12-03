@@ -34,17 +34,22 @@ def build_panel(a, sim: bool):
     return PanelProxy(url)
 
 
-def build_pairing(a, key: bytes, sim: bool):
-    """Pairing by a code on the robot's touchscreen (robot-face), also printed here for the simulator."""
-    from .pairing_service import PairingService, ScreenNotifier
+def build_screen(a, sim: bool):
+    """What the robot's touchscreen shows (robot-face, POST /api/vr/screen), or None without robot-face."""
+    from .pairing_service import ScreenNotifier
     url = a.panel_url or (None if sim else "http://127.0.0.1:8080")
-    screen = ScreenNotifier(url) if url and not a.no_panel else None
+    return ScreenNotifier(url).post if url and not a.no_panel else None
+
+
+def build_pairing(a, key: bytes, sim: bool, screen=None):
+    """Pairing by a code on the robot's touchscreen, also printed here (the simulator has no screen)."""
+    from .pairing_service import PairingService
 
     def show(d):
         if d.get("pair_code"):
             print(f"teleopd: pairing code {d['pair_code']} (for 2 min)", flush=True)
         if screen:
-            screen.post(d)
+            screen(d)
     return PairingService(key, show=show)
 
 
@@ -77,8 +82,10 @@ def _serve(a) -> int:
     cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms, video_delay_s=a.video_delay_ms / 1000)
     rec, tasks, dataset = build_recorder(a, ["head"] if a.video == "test" else [], sim=True)
     key = ensure_key(Path(a.key_file))
+    screen = build_screen(a, sim=True)
     server = TeleopServer(cfg, robot, rig, key, video=a.video, recorder=rec, tasks=tasks, dataset=dataset,
-                          panel=build_panel(a, sim=True), pairing=build_pairing(a, key, sim=True))
+                          panel=build_panel(a, sim=True), pairing=build_pairing(a, key, sim=True, screen=screen),
+                          screen=screen)
 
     async def main():
         stop = asyncio.Event()
@@ -152,9 +159,11 @@ def _serve_robot(a) -> int:
     cams = (["head"] if camera is not None else []) + [{1: "left_wrist", 2: "right_wrist"}[c] for c in wrists]
     rec, tasks, dataset = build_recorder(a, cams, sim=False)
     key = ensure_key(Path(a.key_file))
+    screen = build_screen(a, sim=False)
     server = TeleopServer(cfg, robot, rig, key, video=a.video, camera=camera, wrist_cams=wrists,
                           lidar=build_lidar(a), recorder=rec, tasks=tasks, dataset=dataset,
-                          panel=build_panel(a, sim=False), pairing=build_pairing(a, key, sim=False))
+                          panel=build_panel(a, sim=False), pairing=build_pairing(a, key, sim=False, screen=screen),
+                          screen=screen)
 
     async def main():
         stop = asyncio.Event()

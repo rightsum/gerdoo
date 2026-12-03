@@ -52,3 +52,47 @@ def test_vr_screen_ignores_unknown_keys(client):
     client.post("/api/vr/screen", json={"pair_code": "654321", "evil": "<script>"},
                 environ_base={"REMOTE_ADDR": "127.0.0.1"})
     assert "evil" not in client.get("/api/state").get_json()["vr"]
+
+
+@pytest.fixture
+def stop_client(client, monkeypatch):
+    import socket
+    import teensy
+    sent = []
+    monkeypatch.setattr(teensy, "send", lambda cmd, expect, timeout=1.5: sent.append(cmd) or f"{cmd}: done")
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.bind(("127.0.0.1", 0))
+    rx.settimeout(1.0)
+    monkeypatch.setattr(robot_app, "VR_CONTROL_PORT", rx.getsockname()[1])
+    client._sent, client._rx = sent, rx
+    yield client
+    rx.close()
+
+
+def test_hold_to_stop_stops_the_teensy_and_tells_teleopd(stop_client):
+    c = stop_client
+    assert c.post("/api/vr/stop", environ_base={"REMOTE_ADDR": "192.0.2.7"}).status_code == 403
+    r = c.post("/api/vr/stop", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+    assert r.status_code == 200 and c._sent == ["RT STOP"]
+    assert c._rx.recv(64) == b"GDX1stop"
+    assert c.get("/api/state").get_json()["vr"]["stopped"] is True
+    r = c.post("/api/vr/resume", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+    assert r.status_code == 200 and c._sent == ["RT STOP", "RT RESUME"]
+    assert c._rx.recv(64) == b"GDX1resume"
+    assert c.get("/api/state").get_json()["vr"]["stopped"] is False
+
+
+def test_stop_without_a_teensy_still_tells_teleopd(client, monkeypatch):
+    import socket
+    import teensy
+
+    def none(*a, **k):
+        raise teensy.TeensyError("Teensy not connected")
+    monkeypatch.setattr(teensy, "send", none)
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.bind(("127.0.0.1", 0))
+    rx.settimeout(1.0)
+    monkeypatch.setattr(robot_app, "VR_CONTROL_PORT", rx.getsockname()[1])
+    r = client.post("/api/vr/stop", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+    assert r.status_code == 503 and rx.recv(64) == b"GDX1stop"
+    rx.close()

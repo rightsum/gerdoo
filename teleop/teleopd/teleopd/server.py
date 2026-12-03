@@ -50,14 +50,18 @@ class ServerConfig:
     tick_s: float = 0.01
     move_speed: float = 0.8   # rad/s while unfolding / folding
     neck_speed: float = 4.7   # rad/s (STS3215: 60 deg in 0.222 s)
-    max_joint_speed_cap_dps: float | None = None  # the real robot's first sessions: 45 deg/s whatever the menu says
+    max_joint_speed_cap_dps: float | None = None
+    local_port: int = 47121   # 127.0.0.1 only: robot-face's hold-to-stop / resume (GDX1)  # the real robot's first sessions: 45 deg/s whatever the menu says
 
 
 class TeleopCore:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
-                 dataset: str = "", panel=None, pairing=None, robot_name: str = "Gerdoo"):
+                 dataset: str = "", panel=None, pairing=None, robot_name: str = "Gerdoo", screen=None):
         self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
+        self.screen = screen       # callable(dict): what the robot's touchscreen shows (live session, stop)
+        self.stopped = False       # stopped on the touchscreen until released there
+        self.live = False
         self.pairing = pairing     # pairing_service.PairingService: a code on the robot's screen (phase 6)
         self.robot_name = robot_name
         self.pairing_out: list[tuple[bytes, tuple]] = []
@@ -121,6 +125,13 @@ class TeleopCore:
         self.video_line = DelayLine(cfg.video_delay_s)
         self.frame_id = 0
         self.next_video_t = 0.0
+
+    # ---------- the robot's touchscreen (robot-face over 127.0.0.1) ----------
+    def on_local(self, data: bytes, now: float) -> None:
+        if data == b"GDX1stop":
+            self.stopped = True
+        elif data == b"GDX1resume":
+            self.stopped = False
 
     # ---------- packets in ----------
     def on_packet(self, data: bytes, addr, now: float) -> None:
@@ -242,7 +253,10 @@ class TeleopCore:
             x=bool(edges & P.B_X), a=bool(edges & P.B_A), l_click=bool(edges & P.B_LCLICK),
             r_click=bool(edges & P.B_RCLICK), sticks_centered=sticks, hands_matched=hands_matched,
             hands_still=hands_still, arms_at_target=at_target, max_servo_temp_c=rs.max_servo_temp_c,
-            battery=rs.battery, fold=bool(edges & P.B_FOLD)))
+            battery=rs.battery, fold=bool(edges & P.B_FOLD), stopped=self.stopped))
+        if link_ok != self.live and self.screen is not None:
+            self.screen({"live": link_ok})   # the touchscreen shows its hold-to-stop while someone drives
+        self.live = link_ok
         if o.recenter and c is not None and head_ok:
             self.frame.recenter(c.head_pos, c.head_quat)
         for n in o.notes:
@@ -426,7 +440,7 @@ class TeleopCore:
             self._rec_note("Saving the episode")
         elif rec.state == RecState.PENDING and edges & P.B_DISCARD:
             rec.discard()
-        if rec.state == RecState.RECORDING and not link_ok:
+        if rec.state == RecState.RECORDING and (not link_ok or self.stopped):
             rec.stop(now, "link")
             self._rec_note("Link lost: recording stopped. Save or Discard")
         if rec.state == RecState.RECORDING:
@@ -452,6 +466,7 @@ class TeleopCore:
         flags |= (P.S_LEFT_AVAIL if "L" in self.cfg.arms else 0) | (P.S_RIGHT_AVAIL if "R" in self.cfg.arms else 0)
         flags |= (P.S_X_BLOCKED if o.x_blocked else 0) | (0 if o.drive_allowed else P.S_DRIVE_BLOCKED)
         flags |= (P.S_CLAMPED_L if self.clamped["L"] else 0) | (P.S_CLAMPED_R if self.clamped["R"] else 0)
+        flags |= P.S_STOPPED if self.stopped else 0
         ring = {s: [*(grips[s].tcp - self.head_rest + RING_OFFSET), *mat_to_quat(grips[s].R)] for s in SIDES}
         sonar = [0xFFFF if rs.sonar_m.get(n) is None else min(0xFFFE, int(round(rs.sonar_m[n] * 100)))
                  for n in ("FL", "FR", "BL", "BR")]
@@ -488,21 +503,38 @@ class _Proto(asyncio.DatagramProtocol):
         self.server.core.on_packet(data, addr, asyncio.get_running_loop().time())
 
 
+class _LocalProto(asyncio.DatagramProtocol):
+    def __init__(self, server: "TeleopServer"):
+        self.server = server
+
+    def datagram_received(self, data, addr):
+        if addr[0] == "127.0.0.1":
+            self.server.core.on_local(data, asyncio.get_running_loop().time())
+
+
 class TeleopServer:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
-                 dataset: str = "", panel=None, pairing=None):
+                 dataset: str = "", panel=None, pairing=None, screen=None):
         self.cfg = cfg
         self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera, wrist_cams=wrist_cams,
                                lidar=lidar, recorder=recorder, tasks=tasks, dataset=dataset, panel=panel,
-                               pairing=pairing)
+                               pairing=pairing, screen=screen)
         self.port: int | None = None
+        self.local_port: int | None = None
 
     async def run(self, stop: asyncio.Event) -> None:
         loop = asyncio.get_running_loop()
         transport, _ = await loop.create_datagram_endpoint(lambda: _Proto(self),
                                                            local_addr=(self.cfg.bind, self.cfg.port))
         self.port = transport.get_extra_info("sockname")[1]
+        local = None
+        try:   # the touchscreen's stop arrives from robot-face on this machine only
+            local, _ = await loop.create_datagram_endpoint(lambda: _LocalProto(self),
+                                                           local_addr=("127.0.0.1", self.cfg.local_port))
+            self.local_port = local.get_extra_info("sockname")[1]
+        except OSError as e:
+            print(f"teleopd: no touchscreen stop listener on 127.0.0.1:{self.cfg.local_port} ({e})", flush=True)
         next_t = loop.time()
         try:
             while not stop.is_set():
@@ -512,3 +544,5 @@ class TeleopServer:
                 await asyncio.sleep(max(0.0, next_t - loop.time()))
         finally:
             transport.close()
+            if local is not None:
+                local.close()
