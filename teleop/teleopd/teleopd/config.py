@@ -42,10 +42,12 @@ class DriveConfig:
 
 @dataclass(frozen=True)
 class EngageConfig:
-    tol_m: float = 0.03
-    tol_deg: float = 15.0
-    still_s: float = 1.0
-    still_speed: float = 0.05
+    # Loose on purpose: the arm mapping is relative (both poses are snapshotted at engage), so the match is only
+    # for comfort; 3 cm / 15 deg could not be found in the headset (2026-12-04).
+    tol_m: float = 0.07
+    tol_deg: float = 40.0
+    still_s: float = 0.7
+    still_speed: float = 0.08
     ramp_s: float = 3.0
 
 

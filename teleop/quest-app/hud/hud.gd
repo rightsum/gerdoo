@@ -9,6 +9,7 @@ const WARN_WORDS := ["lost", "low", "hold", "Emergency", "°C", "locked", "foldi
 
 @export var camera: XRCamera3D
 @export var link: RobotLink
+@export var input: InputReader
 
 var state := {}
 var lidar := PackedInt32Array()
@@ -218,6 +219,8 @@ func _update() -> void:
 		_neck_text.text = "pan %+d°   tilt %+d°" % [int(rad_to_deg(j[16])), int(rad_to_deg(j[17]))]
 		_drive_v.text = "%.2f m/s" % state.drive_v
 		_drive_sub.text = "turn %d°/s · cap %.2f m/s" % [int(rad_to_deg(state.drive_w)), state.drive_cap]
+		if input:
+			_drive_sub.text += "\n" + HudModel.stick_text(input.last_l_stick, input.last_r_stick)
 		twin.set_joints(j)
 	_arms_title.text = HudModel.ARMS_TEXT.get(mode, "")
 	_arms_body.text = "Zero servo power. Press X: match the rings, then the arms follow your hands." if mode == 0 \

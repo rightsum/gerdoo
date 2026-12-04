@@ -30,6 +30,7 @@ SIDES = ("L", "R")
 DEFAULT_SETTINGS = {1: 1.0, 2: 90.0, 3: 0.40, 4: 0.60, 5: 2.0, 6: 0.30, 7: 0.0}
 WRIST_NAMES = {1: "left_wrist", 2: "right_wrist"}
 NOTE_REC = 40
+NOTE_DRIVE = 41
 DEFAULT_TASK = "Gerdoo teleoperation"
 READY_POS = {"L": np.array([0.32, 0.20, 0.12]), "R": np.array([0.32, -0.20, 0.12])}
 READY_DIR = np.array([1.0, 0.0, -0.9]) / np.linalg.norm([1.0, 0.0, -0.9])
@@ -69,6 +70,7 @@ class TeleopCore:
             self._csv.write("t,head_pan_target,neck_pan\n")
         self.screen = screen       # callable(dict): what the robot's touchscreen shows (live session, stop)
         self.stopped = stopped     # stopped on the touchscreen until released there
+        self._drive_note_at = -1e9
         self.live = False
         self.pairing = pairing     # pairing_service.PairingService: a code on the robot's screen (phase 6)
         self.robot_name = robot_name
@@ -133,6 +135,21 @@ class TeleopCore:
         self.video_line = DelayLine(cfg.video_delay_s)
         self.frame_id = 0
         self.next_video_t = 0.0
+
+    def _drive_refusal(self, o, link_ok, focused, robot_ok, rs) -> str:
+        if self.stopped:
+            return "Stopped on the robot: driving is off"
+        if not robot_ok:
+            return "Robot link lost: driving is off"
+        if not link_ok:
+            return "Headset link lost: driving is off"
+        if not focused:
+            return "Headset not focused (close the system menu): driving is off"
+        if self.machine.drive_block:
+            return "Let go of both sticks once (they must rest centred), then drive"
+        if not o.drive_allowed:
+            return f"Battery ({rs.battery.name.lower()}): driving is off"
+        return "Too close to something in that direction: the 15 cm stop holds the wheels"
 
     # ---------- latency (spec 6.12) ----------
     def latency_line(self) -> str:
@@ -358,6 +375,14 @@ class TeleopCore:
         assist = drive_assist(self.drive_cmd[0], self.drive_cmd[1], rs.sonar_m,
                               self._lidar_sector(rs.lidar_mm, -30, 30), self._lidar_sector(rs.lidar_mm, 150, 210),
                               AssistSetting(int(round(self.settings[5]))), self.settings[6])
+        if c is not None and max(abs(c.r_stick[1]), abs(c.l_stick[0])) >= DriveConfig().deadzone \
+                and assist.v == 0.0 and assist.w == 0.0 and now - self._drive_note_at >= 3.0:
+            self._drive_note_at = now   # a pushed stick that does not drive: say why (headset and log)
+            why = self._drive_refusal(o, link_ok, focused, robot_ok, rs)
+            self.note_counter += 1
+            self.notes.append(((NOTE_DRIVE << 8) | (self.note_counter & 0xFF), why))
+            print(f"teleopd: drive refused: {why} (sticks L {c.l_stick[0]:+.2f},{c.l_stick[1]:+.2f} "
+                  f"R {c.r_stick[0]:+.2f},{c.r_stick[1]:+.2f}, flags {c.flags})", flush=True)
 
         self.backend.apply(Targets(arm_q=arm_q, grip=dict(self.grip_target), torque=torque, neck=self.neck_target,
                                    drive=(assist.v, assist.w), max_joint_speed=joint_speed,

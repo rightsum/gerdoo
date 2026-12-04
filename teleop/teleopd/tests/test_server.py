@@ -690,3 +690,43 @@ def test_core_can_start_stopped(rig, world):
     s.core = TeleopCore(ServerConfig(), s.robot, rig, KEY, stopped=True)
     s.run(0.3)
     assert s.hs.last.flags & P.S_STOPPED and s.hs.last.mode == int(Mode.LIMP)
+
+
+def _to_matching(s):
+    s.run(0.1)
+    s.press(P.B_X)
+    for _ in range(60):
+        if s.run(0.1).mode == Mode.MATCHING:
+            return
+    raise AssertionError("never reached MATCHING")
+
+
+def test_rings_match_within_a_hand_width(rig, world):
+    """In the headset 3 cm and 15 deg was too precise to find; the mapping is relative, so 6 cm / 30 deg is safe."""
+    s = Sim(rig, world)
+    _to_matching(s)
+    s.hs.place_on_rings()
+    s.hs.move("L", [0.04, -0.03, 0.02])            # about 5 cm off
+    s.hs.move("R", [-0.03, 0.03, -0.03])
+    for side in ("left_quat", "right_quat"):     # and about 30 degrees of wrist twist
+        q = np.array(getattr(s.hs.c, side))
+        tw = np.array([0.0, 0.0, np.sin(np.radians(15)), np.cos(np.radians(15))])
+        x1, y1, z1, w1 = q
+        x2, y2, z2, w2 = tw
+        setattr(s.hs.c, side, [w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2, w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+                               w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2, w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2])
+    s.run(0.2)
+    assert s.hs.last.match_bits == 3
+
+
+def test_a_pushed_stick_that_does_not_drive_says_why(rig, world):
+    """In the headset the sticks seemed dead: when a pushed stick does not drive, the operator is told why."""
+    s = Sim(rig, world)
+    s.run(0.3)
+    s.hs.c.flags &= ~P.F_FOCUSED                     # e.g. the headset's system menu has focus
+    s.hs.c.r_stick = [0.0, 1.0]
+    notes = set()
+    for _ in range(40):
+        s.run(0.1)
+        notes.add(s.hs.last.note)
+    assert any("not focused" in n.lower() for n in notes), notes

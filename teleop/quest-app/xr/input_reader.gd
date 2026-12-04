@@ -19,6 +19,8 @@ var _inject := 0
 var _inject_frames := 0
 var _recentered_at := -100.0
 var _prev_bits := 0
+var last_l_stick := Vector2.ZERO   # what was read from the controllers, for the drive card
+var last_r_stick := Vector2.ZERO
 
 
 static func pack_buttons(b: Dictionary) -> int:
@@ -107,6 +109,8 @@ func control_fields() -> Dictionary:
 func _physics_process(_delta: float) -> void:
 	if link and camera and left and right:
 		var f := control_fields()
+		last_l_stick = f.l_stick
+		last_r_stick = f.r_stick
 		if not desktop.is_empty():
 			f.buttons |= desktop.get("buttons", 0)
 			for k in desktop:

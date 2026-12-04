@@ -12,6 +12,7 @@ var presses := []
 var sticks := []
 var squeezes := []
 var auto_rings := false
+var hands_off := 0.0   # --hands-off=m: the hands sit this far from the rings (preview of the hand markers)
 var _t := 0.0
 
 
@@ -38,6 +39,9 @@ func _ready() -> void:
 				squeezes.append({"side": sv[0], "v": float(sv[1]), "t": float(kv[1])})
 		elif a == "--auto-rings":
 			auto_rings = true
+		elif a.begins_with("--hands-off="):
+			auto_rings = true
+			hands_off = float(a.trim_prefix("--hands-off="))
 
 
 func _physics_process(delta: float) -> void:
@@ -70,6 +74,12 @@ func _physics_process(delta: float) -> void:
 			# the gripper frame in Godot axes: its approach (ROS +x) is -Z and its up (ROS +z) is +Y, like a controller's aim
 			var aim := g
 			var key := "left" if side == "L" else "right"
+			if hands_off > 0.0:   # off the ring, twisted 30 degrees, drawn as if tracked
+				world += Vector3(hands_off if side == "R" else -hands_off, -hands_off * 0.6, hands_off * 0.4)
+				aim = aim * Basis(Vector3.UP, deg_to_rad(30))
+				var ctrl: XRController3D = input.left if side == "L" else input.right
+				ctrl.global_transform = Transform3D(aim, world)
+				ctrl.set_meta("desktop_pose", true)
 			o[key + "_pos"] = world
 			o[key + "_quat"] = aim.get_rotation_quaternion()
 	input.desktop = o

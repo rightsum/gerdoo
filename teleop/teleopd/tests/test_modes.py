@@ -55,15 +55,15 @@ def test_x_unfolds_then_matches():
     assert r.step(0.01, arms_at_target=True).mode == Mode.MATCHING
 
 
-def test_match_needs_one_second_still():
-    r = Run()
+def test_match_needs_a_still_moment():
+    r = Run()                                             # 0.7 s still (EngageConfig.still_s)
     r.step(0.01, x=True)
     r.step(0.01, arms_at_target=True)
     r.step(0.01, hands_matched=True, hands_still=True)
-    assert r.step(0.9, hands_matched=True, hands_still=True).mode == Mode.MATCHING
+    assert r.step(0.6, hands_matched=True, hands_still=True).mode == Mode.MATCHING
     r.step(0.01, hands_matched=True, hands_still=False)  # a twitch resets the timer
     r.step(0.01, hands_matched=True, hands_still=True)
-    assert r.step(0.95, hands_matched=True, hands_still=True).mode == Mode.MATCHING
+    assert r.step(0.65, hands_matched=True, hands_still=True).mode == Mode.MATCHING
     assert r.step(0.05, hands_matched=True, hands_still=True).mode == Mode.RAMPING
 
 

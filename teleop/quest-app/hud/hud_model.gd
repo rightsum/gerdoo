@@ -32,6 +32,11 @@ static func pills(s: Dictionary, rtt_ms: float) -> Array:
 	return out
 
 
+## The raw stick values the headset reads (shown on the drive card: if they stay at 0, the sticks are not read).
+static func stick_text(l: Vector2, r: Vector2) -> String:
+	return "sticks  L %+.2f %+.2f   R %+.2f %+.2f" % [l.x, l.y, r.x, r.y]
+
+
 static func clock(seconds: float) -> String:
 	var t := int(seconds)
 	return "%d:%02d" % [t / 60, t % 60]

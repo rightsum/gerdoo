@@ -85,3 +85,8 @@ func test_stopped_on_the_robot_pill() -> void:
 	var p := HudModel.pills({"mode": 0, "flags": 128, "battery_pct": 90}, 20.0)
 	T.eq(p[0].text, "Stopped on the robot", "first pill")
 	T.eq(p[0].tone, "rec", "red")
+
+
+func test_stick_readout() -> void:
+	T.eq(HudModel.stick_text(Vector2(0.0, 0.0), Vector2(0.05, -0.93)), "sticks  L +0.00 +0.00   R +0.05 -0.93",
+		"what the headset reads")

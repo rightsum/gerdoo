@@ -53,10 +53,11 @@ script = ExtResource("5")
 script = ExtResource("6")
 camera = NodePath("../XROrigin3D/XRCamera3D")
 
-[node name="Hud" type="Node3D" parent="." node_paths=PackedStringArray("camera", "link")]
+[node name="Hud" type="Node3D" parent="." node_paths=PackedStringArray("camera", "link", "input")]
 script = ExtResource("7")
 camera = NodePath("../XROrigin3D/XRCamera3D")
 link = NodePath("../Link")
+input = NodePath("../Input")
 
 [node name="Arms" type="Node3D" parent="Hud" node_paths=PackedStringArray("link", "head_patch")]
 script = ExtResource("9")
