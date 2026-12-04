@@ -730,3 +730,13 @@ def test_a_pushed_stick_that_does_not_drive_says_why(rig, world):
         s.run(0.1)
         notes.add(s.hs.last.note)
     assert any("not focused" in n.lower() for n in notes), notes
+
+
+def test_log_input_prints_what_the_headset_sends(rig, world, capsys):
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(), s.robot, rig, KEY, log_input=True)
+    s.run(0.2)
+    s.hs.c.r_stick = [0.0, 0.8]
+    s.run(0.3)
+    out = capsys.readouterr().out
+    assert "input:" in out and "R +0.0,+0.8" in out

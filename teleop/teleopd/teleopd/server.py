@@ -60,8 +60,10 @@ class TeleopCore:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
                  dataset: str = "", panel=None, pairing=None, robot_name: str = "Gerdoo", screen=None,
-                 latency_csv=None, stopped: bool = False):
+                 latency_csv=None, stopped: bool = False, log_input: bool = False):
         self.cfg, self.backend, self.rig, self.key = cfg, backend, rig, key
+        self.log_input = log_input   # print what the headset sends, whenever it changes (diagnosis)
+        self._input_seen = None
         self.ctrl_gap = Percentiles()   # milliseconds between accepted control packets (spec 6.12)
         self.loop_late = Percentiles()  # how late each tick ran (TeleopServer fills it)
         self._csv = None
@@ -224,6 +226,12 @@ class TeleopCore:
         if self.ctrl is not None:
             self.ctrl_gap.add((now - self.t_ctrl) * 1000.0)
         self.ctrl, self.t_ctrl = c, now
+        if self.log_input:
+            seen = (c.flags, c.buttons, *(round(v, 1) for v in (*c.l_stick, *c.r_stick)))
+            if seen != self._input_seen:
+                self._input_seen = seen
+                print(f"input: flags {c.flags} buttons {c.buttons} sticks L {seen[2]:+.1f},{seen[3]:+.1f} "
+                      f"R {seen[4]:+.1f},{seen[5]:+.1f}", flush=True)
 
     def _on_settings(self, p: P.SettingsPacket, now: float) -> None:
         if p.session == self.gate.session and self.nonces.valid(p.nonce, now):
@@ -572,11 +580,13 @@ class _LocalProto(asyncio.DatagramProtocol):
 class TeleopServer:
     def __init__(self, cfg: ServerConfig, backend: RobotBackend, rig: Rig, key: bytes, video: str = "none",
                  camera=None, wrist_cams: dict | None = None, lidar=None, recorder=None, tasks=None,
-                 dataset: str = "", panel=None, pairing=None, screen=None, latency_csv=None, stopped=False):
+                 dataset: str = "", panel=None, pairing=None, screen=None, latency_csv=None, stopped=False,
+                 log_input=False):
         self.cfg = cfg
         self.core = TeleopCore(cfg, backend, rig, key, video=video, camera=camera, wrist_cams=wrist_cams,
                                lidar=lidar, recorder=recorder, tasks=tasks, dataset=dataset, panel=panel,
-                               pairing=pairing, screen=screen, latency_csv=latency_csv, stopped=stopped)
+                               pairing=pairing, screen=screen, latency_csv=latency_csv, stopped=stopped,
+                               log_input=log_input)
         self.port: int | None = None
         self.local_port: int | None = None
 

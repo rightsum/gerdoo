@@ -106,12 +106,17 @@ func control_fields() -> Dictionary:
 	}
 
 
+## Desktop preview overrides never apply on the headset.
+static func desktop_allowed(is_android: bool) -> bool:
+	return not is_android
+
+
 func _physics_process(_delta: float) -> void:
 	if link and camera and left and right:
 		var f := control_fields()
 		last_l_stick = f.l_stick
 		last_r_stick = f.r_stick
-		if not desktop.is_empty():
+		if not desktop.is_empty() and desktop_allowed(OS.has_feature("android")):
 			f.buttons |= desktop.get("buttons", 0)
 			for k in desktop:
 				if k not in ["buttons", "focused"]:

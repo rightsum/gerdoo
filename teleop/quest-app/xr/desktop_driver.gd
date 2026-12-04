@@ -16,9 +16,15 @@ var hands_off := 0.0   # --hands-off=m: the hands sit this far from the rings (p
 var _t := 0.0
 
 
+## Only the Mac preview. On the Quest OpenXR may not be initialised yet when this runs, so Android alone rules it
+## out (it once stayed alive on the headset and zeroed the joysticks).
+static func should_run(is_android: bool, xr_initialized: bool) -> bool:
+	return not is_android and not xr_initialized
+
+
 func _ready() -> void:
 	var xr := XRServer.find_interface("OpenXR")
-	if xr and xr.is_initialized():
+	if not should_run(OS.has_feature("android"), xr != null and xr.is_initialized()):
 		queue_free()
 		return
 	for a in OS.get_cmdline_user_args():

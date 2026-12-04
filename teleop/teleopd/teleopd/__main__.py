@@ -85,7 +85,7 @@ def _serve(a) -> int:
     screen = build_screen(a, sim=True)
     server = TeleopServer(cfg, robot, rig, key, video=a.video, recorder=rec, tasks=tasks, dataset=dataset,
                           panel=build_panel(a, sim=True), pairing=build_pairing(a, key, sim=True, screen=screen),
-                          screen=screen, latency_csv=a.latency_csv)
+                          screen=screen, latency_csv=a.latency_csv, log_input=a.log_input)
 
     async def main():
         stop = asyncio.Event()
@@ -181,7 +181,8 @@ def _serve_robot(a) -> int:
     server = TeleopServer(cfg, robot, rig, key, video=a.video, camera=camera, wrist_cams=wrists,
                           lidar=build_lidar(a), recorder=rec, tasks=tasks, dataset=dataset,
                           panel=build_panel(a, sim=False), pairing=build_pairing(a, key, sim=False, screen=screen),
-                          screen=screen, latency_csv=a.latency_csv, stopped=start == "stopped")
+                          screen=screen, latency_csv=a.latency_csv, stopped=start == "stopped",
+                          log_input=a.log_input)
 
     async def main():
         stop = asyncio.Event()
@@ -311,6 +312,7 @@ def main(argv=None) -> int:
     s.add_argument("--no-screen", action="store_true",
                    help="nothing on the robot's touchscreen (no stop button, pairing codes print here instead)")
     s.add_argument("--latency-csv", default=None, help="write t, head pan target, neck pan every tick (CSV)")
+    s.add_argument("--log-input", action="store_true", help="print the headset's sticks/buttons/flags as they change")
     s.add_argument("--lidar-port", type=int, default=47120, help="UDP port of scan_bridge's scans (-1: no LiDAR)")
     s.add_argument("--lidar-offset", type=float, default=0.0, help="deg CCW from the robot's forward to the LiDAR's 0")
     s.add_argument("--bind", default="0.0.0.0")

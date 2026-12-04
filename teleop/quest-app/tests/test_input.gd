@@ -38,3 +38,11 @@ func test_hand_tracked_needs_high_confidence() -> void:
 func test_save_and_discard_are_button_bits() -> void:
 	T.eq(InputReader.pack_buttons({"save": true}), 512, "Save episode")
 	T.eq(InputReader.pack_buttons({"discard": true}), 1024, "Discard episode")
+
+
+func test_desktop_driver_never_runs_on_the_headset() -> void:
+	# On the Quest the preview driver stayed alive (OpenXR not yet initialised in its _ready) and zeroed the sticks.
+	T.ok(not DesktopDriver.should_run(true, false), "never on Android, even before OpenXR is up")
+	T.ok(not DesktopDriver.should_run(false, true), "not with OpenXR running")
+	T.ok(DesktopDriver.should_run(false, false), "the Mac preview")
+	T.ok(not InputReader.desktop_allowed(true), "the input reader ignores desktop overrides on Android")
