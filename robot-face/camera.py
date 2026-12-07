@@ -36,17 +36,18 @@ DEFAULT_DEVICE = "/dev/v4l/by-id/usb-046d_Brio_500_2437ZBD0PNK8-video-index0"
 #    720p  ~2.6 MB/s  = ~21 Mbps per viewer
 #   1080p  ~5.6 MB/s  = ~45 Mbps per viewer
 #
-# The Jetson's wifi is 2.4 GHz and measured ~78 Mbit/s rx, so 1080p would eat
-# most of the link and degrade everything else on it. 720p30 is the default for
-# that reason alone — not CPU. Once wifi moves to 5 GHz,
-# 1080p becomes reasonable:
+# On 2.4 GHz wifi (~78 Mbit/s) that kept the default at 720p. Since 2026-12-07
+# the Jetson is on 5 GHz (540 Mbit/s link), so the default is the Brio's best:
+# 1080p. Measured that day, 23.5 fps and ~40 Mbit/s with both arm cameras open.
+# The Brio 500 is a USB 2.0 device (bcdUSB 2.10), so no port or cable makes it
+# faster. To go back to 720p:
 #
-#   ROBOT_CAMERA_WIDTH=1920 ROBOT_CAMERA_HEIGHT=1080
+#   ROBOT_CAMERA_WIDTH=1280 ROBOT_CAMERA_HEIGHT=720
 #
 # The camera tops out at ~25 fps in MJPEG at both resolutions regardless of the
 # 30 requested — that is the Brio, not this code.
-DEFAULT_WIDTH = int(os.environ.get("ROBOT_CAMERA_WIDTH", "1280"))
-DEFAULT_HEIGHT = int(os.environ.get("ROBOT_CAMERA_HEIGHT", "720"))
+DEFAULT_WIDTH = int(os.environ.get("ROBOT_CAMERA_WIDTH", "1920"))
+DEFAULT_HEIGHT = int(os.environ.get("ROBOT_CAMERA_HEIGHT", "1080"))
 DEFAULT_FPS = int(os.environ.get("ROBOT_CAMERA_FPS", "30"))
 
 # The arm cameras (OV9281 global shutter, one on each gripper). Both report
@@ -69,6 +70,10 @@ ARM_RIGHT_DEVICE = os.environ.get(
 # Jetson: with both arms at 720p, whichever camera opens third fails with
 # "No space left on device". At 640x400 all three run together in any
 # order. This is the step-down planned in logs/002.
+# Re-measured 2026-12-07 with the Brio on its own Jetson port: both arms at
+# 720p work only without the Brio; with it open (at 720p or 1080p, same
+# reservation) one arm fits at 720p and the other fails. The Jetson's USB 2.0
+# ports share one bandwidth budget, so moving cameras between ports won't help.
 ARM_WIDTH, ARM_HEIGHT = 640, 400
 
 # Some of these modules ship with firmware that offers only the maximum rate —

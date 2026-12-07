@@ -169,3 +169,14 @@ def test_both_arm_cameras_are_registered_by_usb_port():
     for name in ("arm_left", "arm_right"):
         assert "/dev/v4l/by-path/" in camera_mod.cameras[name].device
     assert camera_mod.cameras["arm_left"].device != camera_mod.cameras["arm_right"].device
+
+
+def test_the_head_camera_streams_1080p_and_the_arms_640x400():
+    # 2026-12-07, measured on the robot: the Brio's 1080p costs no more USB
+    # bandwidth than its 720p (UVC reserves the same slot), and with it open
+    # only one arm camera fits at 720p. 640x400 keeps both arms alive.
+    head = camera_mod.cameras["head"]
+    assert (head.width, head.height) == (1920, 1080)
+    for name in ("arm_left", "arm_right"):
+        cam = camera_mod.cameras[name]
+        assert (cam.width, cam.height) == (640, 400)

@@ -153,3 +153,10 @@ def test_unplugged_camera_backs_off_and_reopens():
     assert len(opened) == 2 and caps[0].released
     assert sleeps.count(0.05) >= 30 and 1.0 in sleeps
     assert src.read() is not None
+
+
+def test_head_camera_opens_at_1080p():
+    """The Brio's best mode; measured 2026-12-07 at ~24 fps alongside both wrist cameras at 640x400."""
+    from teleopd.camera import V4L2MjpegSource
+    src = V4L2MjpegSource("/dev/video-x", opener=lambda: FlakyCap(0), sleep=lambda s: None, start=False)
+    assert src.size == (1920, 1080)

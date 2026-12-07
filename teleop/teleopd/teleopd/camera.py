@@ -72,7 +72,7 @@ class V4L2MjpegSource:
 
     FAIL_SLEEP_S, REOPEN_AFTER, REOPEN_SLEEP_S = 0.05, 30, 1.0
 
-    def __init__(self, device: str, size=(1280, 720), fps: int = 30, opener=None, sleep=time.sleep,
+    def __init__(self, device: str, size=(1920, 1080), fps: int = 30, opener=None, sleep=time.sleep,
                  start: bool = True):
         self.device, self.size, self.fps = device, size, fps
         self.opener = opener or self._open_cv2
