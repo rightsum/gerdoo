@@ -29,9 +29,10 @@ BUILD_DIR := $(CURDIR)/build
 ACLI      := $(shell command -v arduino-cli 2>/dev/null || echo $$HOME/.local/bin/arduino-cli)
 TLOADER   := $(shell command -v teensy_loader_cli 2>/dev/null || echo $$HOME/.local/bin/teensy_loader_cli)
 
-# arduino-cli emits "<sketch>.ino.hex". Derive the name from the sketch actually
-# present so renaming the directory cannot break the flash step.
-SKETCH := $(notdir $(firstword $(wildcard $(CURDIR)/*.ino)))
+# arduino-cli emits "<sketch>.ino.hex", and the sketch is the .ino named after
+# its directory (Arduino's rule). Not "the first .ino": since rt_link.ino joined
+# teensy_microros.ino, that picked rt_link.ino.hex, which is never built.
+SKETCH := $(notdir $(CURDIR)).ino
 HEX    := $(BUILD_DIR)/$(SKETCH).hex
 
 # Stable name, keyed on the board's own serial number. Survives re-enumeration
