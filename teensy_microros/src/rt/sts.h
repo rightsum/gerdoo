@@ -17,6 +17,14 @@ inline uint16_t enc15(int32_t v) {
 }
 inline int32_t dec15(uint16_t v) { return (v & 0x8000) ? -(int32_t)(v & 0x7FFF) : (int32_t)(v & 0x7FFF); }
 
+// The homing offset (register 31) that makes `reading` (0..4095, now) read 2048: reading = actual - offset, and the
+// register holds -2047..2047, so the sum is taken a whole turn up or down when it falls outside. -2048 itself has no
+// encoding: -2047 then, and the reading lands one count off (2047).
+inline int sts_center_offset(int old_ofs, int reading) {
+  int ofs = ((old_ofs + (reading - 2048) + 2048) % 4096 + 4096) % 4096 - 2048;   // -2048..2047
+  return ofs == -2048 ? -2047 : ofs;
+}
+
 inline uint8_t sts_checksum(const uint8_t *pkt, size_t n_without_checksum) {
   uint8_t sum = 0;
   for (size_t i = 2; i < n_without_checksum; i++) sum += pkt[i];

@@ -238,7 +238,8 @@ bool rtRefuses(const char *c) {
   if (!rtActive) return false;
   if (strncmp(c, "ARM ", 4) == 0) return strstr(c, " STATE") == nullptr && strstr(c, " TORQUE OFF") == nullptr;
   // ENC ZERO would look like a wheel jump to the speed loop; PINTEST blocks the loop with delays.
-  const char *motion[] = {"SERVO ", "JOINT TEST", "BUS WRITE", "BUS SETID", "NECK RANGE", "ENC ZERO", "PINTEST"};
+  const char *motion[] = {"SERVO ", "JOINT TEST", "BUS WRITE", "BUS SETID", "NECK RANGE", "NECK CENTER", "ENC ZERO",
+                          "PINTEST"};
   for (const char *m : motion) if (strncmp(c, m, strlen(m)) == 0) return true;
   return strncmp(c, "MOTOR ", 6) == 0 && strcmp(c, "MOTOR STOP") != 0;
 }
@@ -282,6 +283,62 @@ void neckRangeCmd(const char *args) {
   Serial.print(" id=");         Serial.print(id);
   Serial.print(" lo=");         Serial.print(lo);
   Serial.print(" hi=");         Serial.println(hi);
+}
+
+// NECK CENTER <pan|tilt>: with the neck held by hand at straight ahead (pan) or level (tilt), torque off, writes the
+// servo's homing offset so that pose reads 2048. The encoder's 4095/0 seam then sits half a turn away, behind the
+// travel (NECK RANGE takes lo <= hi in 0..4095, so a seam inside the travel can't be ranged). Mode, phase and angle
+// limits are kept. The stored NECK RANGE of that servo is reset (it was in the old readings). Like ARM CALIBRATE, the
+// reading must land on 2048; otherwise the old offset goes back.
+void neckCenterCmd(const char *args) {
+  char which[8];
+  if (sscanf(args, "%7s", which) != 1 || (strcmp(which, "pan") != 0 && strcmp(which, "tilt") != 0)) {
+    Serial.println("NECK CENTER refused: usage NECK CENTER <pan|tilt>");
+    return;
+  }
+  HardwareSerial &s = *armBus();
+  uint8_t id = strcmp(which, "pan") == 0 ? 21 : 22;
+  uint8_t te[1], o[2], ph[1], l[4];
+  int now;
+  if (!busReadBytes(s, id, STS_REG_TORQUE_ENABLE, 1, te) || te[0] != 0) {
+    Serial.println("NECK CENTER refused: the servo must answer with torque off");
+    return;
+  }
+  if (!busReadBytes(s, id, STS_REG_OFFSET, 2, o) || !busReadBytes(s, id, STS_REG_PHASE, 1, ph) ||
+      !busReadBytes(s, id, STS_REG_MIN_LIMIT, 4, l) || !readPos(s, id, &now)) {
+    Serial.println("NECK CENTER refused: could not read the servo's offset, phase, limits or position");
+    return;
+  }
+  int oldOfs = decodeOffset(o[0] | (o[1] << 8));
+  int oldLo = l[0] | (l[1] << 8), oldHi = l[2] | (l[3] << 8);
+  int newOfs = sts_center_offset(oldOfs, mod4096(now));
+  Serial.print("NECK CENTER ");  Serial.print(which);  Serial.print(" id=");  Serial.print(id);
+  if (!servoWriteConfig(s, id, newOfs, ph[0], oldLo, oldHi)) {
+    bool restored = servoWriteConfig(s, id, oldOfs, ph[0], oldLo, oldHi);
+    Serial.print(" FAILED: the servo did not keep the new offset; old one ");
+    Serial.println(restored ? "restored" : "NOT confirmed restored");
+    return;
+  }
+  int after = -1;
+  bool landed = false;
+  for (int t = 0; t < 25 && !landed; t++) {      // the servo applies an offset with a delay
+    delay(20);
+    if (!readPos(s, id, &after)) continue;
+    int diff = mod4096(mod4096(after) - 2048);
+    landed = diff <= 15 || diff >= 4096 - 15;     // a hand-held neck may drift a hair
+  }
+  if (!landed) {
+    bool restored = servoWriteConfig(s, id, oldOfs, ph[0], oldLo, oldHi);
+    Serial.print(" FAILED: reading went ");  Serial.print(mod4096(now));
+    Serial.print(" -> ");                    Serial.print(mod4096(after));
+    Serial.print(", expected 2048; old offset ");
+    Serial.println(restored ? "restored" : "NOT confirmed restored");
+    return;
+  }
+  rangeSave(id, 0, 4095);
+  Serial.print(" offset ");     Serial.print(oldOfs);  Serial.print(" -> ");  Serial.print(newOfs);
+  Serial.print(", reading ");   Serial.print(mod4096(now));  Serial.print(" -> ");  Serial.print(mod4096(after));
+  Serial.println("; NECK RANGE reset, store it again");
 }
 
 bool rtIsActive() { return rtActive; }

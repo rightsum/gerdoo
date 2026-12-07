@@ -1598,6 +1598,7 @@ void handleCommand(char *cmd) {
   if (strcmp(cmd, "RT STATUS") == 0) { rtStatus(); return; }
   if (strcmp(cmd, "RT RESUME") == 0) { rtResume(); return; }
   if (strncmp(cmd, "NECK RANGE ", 11) == 0) { neckRangeCmd(cmd + 11); return; }
+  if (strncmp(cmd, "NECK CENTER ", 12) == 0) { neckCenterCmd(cmd + 12); return; }
   if (strcmp(cmd, "DRIVE CAL") == 0)        { driveCalCmd("");      return; }
   if (strncmp(cmd, "DRIVE CAL ", 10) == 0)  { driveCalCmd(cmd + 10); return; }
 

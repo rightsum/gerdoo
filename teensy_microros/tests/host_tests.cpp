@@ -466,4 +466,20 @@ TEST(hold_goal_is_step_limited) {
   CHECK_EQ(hold_goal(2500, unknown, 2000, 60), 2060);
 }
 
+// NECK CENTER: the offset that makes the current reading 2048 (reading = actual - offset, offset in +-2047).
+TEST(center_offset_moves_the_reading_to_2048) {
+  CHECK_EQ(sts_center_offset(85, 4047), -2012);    // the real pan servo, 2026-12-07: ahead read 4047
+  CHECK_EQ(sts_center_offset(0, 2048), 0);
+  CHECK_EQ(sts_center_offset(0, 3000), 952);
+  CHECK_EQ(sts_center_offset(2000, 3000), -1144);  // 2952 is past +2047: the same offset one turn down
+  CHECK_EQ(sts_center_offset(-2000, 100), 148);    // -3948 is past -2047: one turn up
+  for (int old_ofs : {-2047, -500, 0, 85, 2047})
+    for (int reading = 0; reading < 4096; reading += 7) {
+      int ofs = sts_center_offset(old_ofs, reading);
+      CHECK(ofs >= -2047 && ofs <= 2047);
+      int after = (((reading - (ofs - old_ofs)) % 4096) + 4096) % 4096;
+      CHECK(after == 2048 || after == 2047 || after == 2049);   // +-2048 itself can't be stored: one count off
+    }
+}
+
 int main() { return run_all_tests(); }
