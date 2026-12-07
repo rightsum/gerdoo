@@ -87,3 +87,48 @@ func test_decode_queue_one_in_flight_newest_wins() -> void:
 func test_patch_dims_when_stale() -> void:
 	T.near(HeadPatch.dim_for_age(0.1), 1.0, 1e-9, "fresh")
 	T.near(HeadPatch.dim_for_age(0.5), 0.35, 1e-9, "stale picture is dimmed")
+
+
+## On the robot (2026-12-07) the Quest dropped more video fragments than it received: the socket was read once per
+## rendered frame, and a 1080p frame is ~175 fragments in a burst. The receiver now drains it on its own thread.
+func test_receiver_thread_takes_a_whole_burst() -> void:
+	var port := 47911
+	var r := VideoReceiver.new()
+	T.eq(r.start(port), OK, "bound")
+	var tx := PacketPeerUDP.new()
+	tx.set_dest_address("127.0.0.1", port)
+	var payload := PackedByteArray()
+	payload.resize(1232)
+	for i in 400:
+		tx.put_packet(payload)
+	var got := 0
+	var t0 := Time.get_ticks_msec()
+	while got < 400 and Time.get_ticks_msec() - t0 < 2000:
+		got += r.take_inbox().size()
+		OS.delay_msec(20)
+	r.stop()
+	tx.close()
+	T.eq(got, 400, "every packet of the burst taken off the socket")
+	r.free()
+
+
+## "It's lagging" (2026-12-08): the log line says where frames are lost — arriving, or decoding on the Quest.
+func test_video_stats_line() -> void:
+	var s := VideoStats.new()
+	for i in 1000:
+		s.fragment(0)
+	for i in 50:
+		s.arrived(0, 200000)
+	for i in 20:
+		s.shown(0, 40000)
+	s.fragment(1)
+	s.arrived(1, 3000)
+	T.eq(s.line(2.0), "video cam0 500 frags/s, in 25.0 fps × 200 KB, shown 10.0 fps, decode 40 ms"
+		+ " · cam1 0 frags/s, in 0.5 fps × 3 KB, shown 0.0 fps", "line")
+	T.eq(s.line(2.0), "", "counters reset after each line")
+
+
+## Every 1080p head frame arrived as 704 KB (2026-12-08), ~3x the Brio's measured JPEG size: is it padding?
+func test_jpeg_length_stops_at_the_first_end_marker() -> void:
+	T.eq(VideoStats.jpeg_length(PackedByteArray([0xFF, 0xD8, 1, 0xD9, 0xFF, 0xD9, 0, 0, 0xFF, 0xD9])), 6, "padded")
+	T.eq(VideoStats.jpeg_length(PackedByteArray([0xFF, 0xD8, 1, 2])), 4, "no end marker: whole buffer")

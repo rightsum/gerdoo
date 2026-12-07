@@ -66,16 +66,38 @@ def release_from_panel(base: str = "http://127.0.0.1:8080") -> None:
         pass
 
 
+def hw_jpeg_pipeline(device: str, size: tuple[int, int], fps: int, quality: int) -> str:
+    """GStreamer: the camera's MJPEG decoded and re-encoded at `quality` on the Jetson's hardware (NVDEC + NVJPG).
+    The Brio's own 1080p JPEGs ran ~710 KB at night (2026-12-08), which held the Quest to ~6 fps; re-encoded at 75
+    they are ~150 KB, for ~22 % of one core. nvvidconv converts the decoder's 4:2:2 for nvjpegenc, which refuses it."""
+    w, h = size
+    return (f"v4l2src device={device} ! image/jpeg,width={w},height={h},framerate={fps}/1 ! jpegparse ! "
+            f"nvv4l2decoder mjpeg=1 ! nvvidconv ! video/x-raw(memory:NVMM),format=I420 ! "
+            f"nvjpegenc quality={quality} ! appsink drop=true max-buffers=1 sync=false")
+
+
+def open_with_fallback(primary, fallback):
+    """`primary()` if it opens, else `fallback()`: a missing hardware encoder costs frame size, never the picture."""
+    cap = primary()
+    if cap is not None and cap.isOpened():
+        return cap
+    if cap is not None:
+        cap.release()
+    print("teleopd: hardware JPEG pipeline did not open; head camera frames go out as the camera made them")
+    return fallback()
+
+
 class V4L2MjpegSource:
     """OpenCV on V4L2 with CONVERT_RGB off: each grab is the camera's JPEG as bytes. A thread keeps the newest.
+    With `quality` (1-100) the frames are re-encoded on the Jetson's hardware first (hw_jpeg_pipeline).
     A failed read sleeps 50 ms (never a hot loop); after 30 in a row (unplugged?) the device is reopened every 1 s."""
 
     FAIL_SLEEP_S, REOPEN_AFTER, REOPEN_SLEEP_S = 0.05, 30, 1.0
 
-    def __init__(self, device: str, size=(1920, 1080), fps: int = 30, opener=None, sleep=time.sleep,
-                 start: bool = True):
-        self.device, self.size, self.fps = device, size, fps
-        self.opener = opener or self._open_cv2
+    def __init__(self, device: str, size=(1280, 720), fps: int = 30, opener=None, sleep=time.sleep,
+                 start: bool = True, quality: int = 0):
+        self.device, self.size, self.fps, self.quality = device, size, fps, quality
+        self.opener = opener or self._default_opener()
         self.sleep = sleep
         self.box = LatestFrame()
         self.cap = self.opener()
@@ -84,6 +106,14 @@ class V4L2MjpegSource:
         self.thread = threading.Thread(target=self._loop, daemon=True)
         if start:
             self.thread.start()
+
+    def _default_opener(self):
+        return self._open_reencoded if self.quality else self._open_cv2
+
+    def _open_reencoded(self):
+        import cv2  # on the Jetson only
+        pipeline = hw_jpeg_pipeline(self.device, self.size, self.fps, self.quality)
+        return open_with_fallback(lambda: cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER), self._open_cv2)
 
     def _open_cv2(self):
         import cv2  # on the Jetson only

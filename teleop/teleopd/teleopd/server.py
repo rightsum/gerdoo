@@ -25,6 +25,7 @@ from .recording import RecState
 from .mapping import ArmMapper, OperatorFrame, head_to_neck, squeeze_to_grip, sticks_to_drive
 from .modes import ArmCmd, Inputs, Mode, ModeMachine, NeckCmd
 from .test_video import DelayLine, TestPatternCamera
+from .video_send import VideoSender, split_video
 
 SIDES = ("L", "R")
 DEFAULT_SETTINGS = {1: 1.0, 2: 90.0, 3: 0.40, 4: 0.60, 5: 2.0, 6: 0.30, 7: 0.0}
@@ -602,20 +603,25 @@ class TeleopServer:
             self.local_port = local.get_extra_info("sockname")[1]
         except OSError as e:
             print(f"teleopd: no touchscreen stop listener on 127.0.0.1:{self.cfg.local_port} ({e})", flush=True)
+        video = VideoSender()   # video leaves paced, from its own thread and socket: a frame can't stall this loop
         next_t = loop.time()
         next_log = next_t + 10.0
         try:
             while not stop.is_set():
                 now = loop.time()
                 self.core.loop_late.add(max(0.0, now - next_t) * 1000.0)
-                for data, addr in self.core.tick(now):
+                rest, frames = split_video(self.core.tick(now))
+                for data, addr in rest:
                     transport.sendto(data, addr)
+                for (cam, _), (frags, dest) in frames.items():
+                    video.offer(cam, frags, dest)
                 if now >= next_log:
                     next_log = now + 10.0
                     print(self.core.latency_line(), flush=True)
                 next_t += self.cfg.tick_s
                 await asyncio.sleep(max(0.0, next_t - loop.time()))
         finally:
+            video.close()
             transport.close()
             self.core.close()
             if local is not None:

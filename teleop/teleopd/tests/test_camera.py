@@ -155,8 +155,77 @@ def test_unplugged_camera_backs_off_and_reopens():
     assert src.read() is not None
 
 
-def test_head_camera_opens_at_1080p():
-    """The Brio's best mode; measured 2026-12-07 at ~24 fps alongside both wrist cameras at 640x400."""
+def test_head_camera_opens_at_720p():
+    """Not the Brio's 1080p: on the robot (2026-12-07) its ~210 KB frames, ~175 UDP fragments each, stalled teleopd's
+    loop (ticks up to 47 s late) and overflowed the Quest's receive buffer (no frame ever completed)."""
     from teleopd.camera import V4L2MjpegSource
     src = V4L2MjpegSource("/dev/video-x", opener=lambda: FlakyCap(0), sleep=lambda s: None, start=False)
-    assert src.size == (1920, 1080)
+    assert src.size == (1280, 720)
+
+
+def test_head_size_option():
+    """serve --head-size WxH (default 1920x1080 now that the Jetson re-encodes the head frames; 1280x720 still works)."""
+    import argparse
+    import pytest
+    from teleopd.__main__ import parse_size
+    assert parse_size("1920x1080") == (1920, 1080)
+    assert parse_size("1280X720") == (1280, 720)
+    for bad in ("1920", "x1080", "0x0", "abcxdef"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            parse_size(bad)
+
+
+def test_head_frames_are_reencoded_on_the_jetsons_hardware():
+    """The Brio's own 1080p JPEGs were ~710 KB at night (2026-12-08): ~600 fragments each, so the paced sender got
+    ~6 fps to the Quest. The hardware decoder/encoder brings them to ~150 KB for ~22 % of one core (software: 46 ms a
+    frame). nvvidconv sits between them because nvjpegenc refuses the 4:2:2 the decoder hands out."""
+    from teleopd.camera import hw_jpeg_pipeline
+    p = hw_jpeg_pipeline("/dev/v4l/by-id/brio", (1920, 1080), 30, 75)
+    assert p.startswith("v4l2src device=/dev/v4l/by-id/brio ")
+    assert "image/jpeg,width=1920,height=1080,framerate=30/1" in p
+    assert p.index("nvv4l2decoder mjpeg=1") < p.index("nvvidconv") < p.index("nvjpegenc quality=75")
+    assert p.endswith("appsink drop=true max-buffers=1 sync=false")
+
+
+class Cap:
+    def __init__(self, opened):
+        self.opened, self.released = opened, False
+
+    def isOpened(self):
+        return self.opened
+
+    def release(self):
+        self.released = True
+
+
+def test_a_pipeline_that_wont_open_falls_back_to_passthrough():
+    """No hardware encoder (another JetPack, a busy engine): the head camera still streams, just unconverted."""
+    from teleopd.camera import open_with_fallback
+    good, bad, plain = Cap(True), Cap(False), Cap(True)
+    assert open_with_fallback(lambda: good, lambda: plain) is good
+    assert open_with_fallback(lambda: bad, lambda: plain) is plain and bad.released
+
+
+def test_quality_picks_the_reencoding_opener():
+    from teleopd.camera import V4L2MjpegSource
+    src = V4L2MjpegSource("/dev/video-x", quality=75, start=False, opener=lambda: Cap(True))
+    assert src.quality == 75
+    plain = V4L2MjpegSource.__new__(V4L2MjpegSource)
+    plain.quality = 0
+    assert plain._default_opener() == plain._open_cv2
+    plain.quality = 75
+    assert plain._default_opener() == plain._open_reencoded
+
+
+def test_serve_defaults_to_1080p_reencoded_at_75():
+    from teleopd.__main__ import main
+    import teleopd.__main__ as M
+    seen = []
+    real = M._serve_robot
+    M._serve_robot = lambda a: seen.append((a.head_size, a.head_quality)) or 0
+    try:
+        main(["serve", "--robot", "--teensy", "/dev/x"])
+        main(["serve", "--robot", "--teensy", "/dev/x", "--head-quality", "0", "--head-size", "1280x720"])
+    finally:
+        M._serve_robot = real
+    assert seen == [((1920, 1080), 75), ((1280, 720), 0)]

@@ -149,3 +149,4 @@ func test_action_matches_fixture() -> void:
 	var b := GProto.pack_action({"session": int(j.session), "seq": int(j.seq), "nonce": int(j.nonce),
 		"page": j.page, "item": int(j.item), "value": float(j.value)}, _key())
 	T.ok(b == _bytes("action"), "bytes equal the Python fixture")
+

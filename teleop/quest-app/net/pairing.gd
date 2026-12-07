@@ -56,7 +56,7 @@ func _process(_delta: float) -> void:
 	if state == DISCOVERING and now >= _next_ms:
 		_next_ms = now + 1000
 		_udp.set_dest_address("255.255.255.255", ROBOT_PORT)
-		_udp.put_packet(GProto.pack_discover(Crypto.new().generate_random_bytes(16)))
+		_udp.put_packet(GProto.pack_discover(GProto.crypto().generate_random_bytes(16)))
 	if state == WAITING and now - _sent_ms > 5000:
 		_to(CODE_ENTRY, "No answer from Gerdoo. Check the code and try again.")
 	while _udp.get_available_packet_count() > 0:
@@ -83,7 +83,7 @@ func on_packet(b: PackedByteArray, ip: String) -> void:
 		if r.is_empty() or r.nonce != nonce:
 			return
 		if int(r.status) == 0 and GProto.verify_pair_reply(r, _code, nonce):
-			var k := Crypto.new().decrypt(_key, r.ciphertext)
+			var k := GProto.crypto().decrypt(_key, r.ciphertext)
 			if k.size() == 32:
 				_write_cfg(k)
 				_udp.close()
@@ -103,7 +103,7 @@ func submit_code(code: String) -> PackedByteArray:
 		return PackedByteArray()
 	_code = code
 	_ensure_key()
-	nonce = nonce_override if nonce_override.size() == 16 else Crypto.new().generate_random_bytes(16)
+	nonce = nonce_override if nonce_override.size() == 16 else GProto.crypto().generate_random_bytes(16)
 	var req := GProto.pack_pair_request(nonce, _key.save_to_string(true).to_utf8_buffer(), code)
 	if _udp.is_bound():
 		_udp.set_dest_address(robot_host, robot_port)
@@ -115,7 +115,7 @@ func submit_code(code: String) -> PackedByteArray:
 
 func _ensure_key() -> void:
 	if _key == null:
-		_key = key_override if key_override else Crypto.new().generate_rsa(2048)
+		_key = key_override if key_override else GProto.crypto().generate_rsa(2048)
 		fingerprint = GProto.key_fingerprint(_key.save_to_string(true).to_utf8_buffer())
 
 

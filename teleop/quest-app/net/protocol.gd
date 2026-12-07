@@ -7,8 +7,19 @@ const STATE_FIXED := 239
 const FRAG_HEADER := 32
 
 
+## One Crypto for the app's lifetime: on the Quest every Crypto.new() left a /dev/urandom handle open, and with one
+## per signed or checked packet (~80/s) the app ran out of file handles in ~4 minutes and was killed (2026-12-07).
+static var _crypto: Crypto = null
+
+
+static func crypto() -> Crypto:
+	if _crypto == null:
+		_crypto = Crypto.new()
+	return _crypto
+
+
 static func _mac(key: PackedByteArray, body: PackedByteArray) -> PackedByteArray:
-	return Crypto.new().hmac_digest(HashingContext.HASH_SHA256, key, body).slice(0, 16)
+	return crypto().hmac_digest(HashingContext.HASH_SHA256, key, body).slice(0, 16)
 
 
 static func _buf(data := PackedByteArray()) -> StreamPeerBuffer:
@@ -175,7 +186,7 @@ static func pack_action(f: Dictionary, key: PackedByteArray) -> PackedByteArray:
 
 # ---- pairing (spec 6.9): before a key exists; the one-time code on the robot's screen authenticates ----
 static func _code_mac(code: String, data: PackedByteArray) -> PackedByteArray:
-	return Crypto.new().hmac_digest(HashingContext.HASH_SHA256, code.to_utf8_buffer(), data)
+	return crypto().hmac_digest(HashingContext.HASH_SHA256, code.to_utf8_buffer(), data)
 
 
 static func pack_discover(id: PackedByteArray) -> PackedByteArray:

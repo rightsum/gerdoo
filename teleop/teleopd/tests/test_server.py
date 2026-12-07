@@ -225,6 +225,57 @@ def test_real_udp_roundtrip(rig, world):
     assert st is not None and st.mode == Mode.LIMP and st.echo_seq > 0
 
 
+@pytest.mark.slow
+def test_real_udp_video_leaves_on_its_own_socket(rig, world):
+    """Video goes out from the paced sender's socket, never from the 100 Hz loop's (1080p stalled the loop on the
+    robot, 2026-12-07), and whole frames still arrive."""
+    async def main():
+        app = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        app.bind(("127.0.0.1", 0))
+        app.setblocking(False)
+        vid = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        vid.bind(("127.0.0.1", 0))
+        vid.setblocking(False)
+        cfg = ServerConfig(bind="127.0.0.1", port=0, app_state_port=app.getsockname()[1],
+                           app_video_port=vid.getsockname()[1], video_delay_s=0.0)
+        server = TeleopServer(cfg, SimRobot(world, rig), rig, KEY, video="test")
+        stop = asyncio.Event()
+        task = asyncio.create_task(server.run(stop))
+        while server.port is None:
+            await asyncio.sleep(0.01)
+        hs = FakeHeadset(KEY)
+        frags, sources = [], set()
+        for i in range(60):
+            app.sendto(hs.control_bytes(i), ("127.0.0.1", server.port))
+            await asyncio.sleep(0.02)
+            try:
+                while True:
+                    data = app.recv(4096)
+                    if data[:4] == b"GDS1":
+                        hs.on_state(data)
+            except BlockingIOError:
+                pass
+            try:
+                while True:
+                    data, src = vid.recvfrom(4096)
+                    frags.append(P.parse_fragment(data))
+                    sources.add(src[1])
+            except BlockingIOError:
+                pass
+        stop.set()
+        await task
+        app.close()
+        vid.close()
+        return server.port, frags, sources
+
+    port, frags, sources = asyncio.run(main())
+    assert frags and port not in sources
+    by_frame = {}
+    for f in frags:
+        by_frame.setdefault(f.frame_id, set()).add(f.frag_idx)
+    assert any(len(v) == f.frag_count for f in frags for k, v in by_frame.items() if k == f.frame_id)
+
+
 def test_new_session_recenters_on_first_packet(rig, world):
     s = Sim(rig, world)
     s.hs.c.head_pos = [0.3, 1.5, -0.2]

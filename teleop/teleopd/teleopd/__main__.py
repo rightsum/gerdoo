@@ -17,6 +17,14 @@ from .pairing import KEY_PATH, ensure_key, write_pair_cfg
 APP_ID = "org.gerdoo.teleop"
 
 
+def parse_size(text: str) -> tuple[int, int]:
+    """'1920x1080' -> (1920, 1080), for --head-size."""
+    w, sep, h = text.lower().partition("x")
+    if not (sep and w.isdigit() and h.isdigit() and int(w) > 0 and int(h) > 0):
+        raise argparse.ArgumentTypeError(f"expected WIDTHxHEIGHT, like 1280x720, not {text!r}")
+    return int(w), int(h)
+
+
 def load_tasks(path) -> list[str]:
     """One recording task per line; blank lines and # comments skipped."""
     p = Path(path).expanduser()
@@ -166,7 +174,7 @@ def _serve_robot(a) -> int:
             print("teleopd: no Brio under /dev/v4l/by-id (set ROBOT_CAMERA_DEVICE)", file=sys.stderr)
             return 2
         release_from_panel()
-        camera = V4L2MjpegSource(dev)
+        camera = V4L2MjpegSource(dev, size=a.head_size, quality=a.head_quality)
     wrists = {}
     if a.video == "real" and arms:
         from .camera import ARM_LEFT_DEVICE, ARM_RIGHT_DEVICE, V4L2MjpegSource
@@ -319,6 +327,10 @@ def main(argv=None) -> int:
     s.add_argument("--port", type=int, default=47100)
     s.add_argument("--arms", choices=("both", "right"), default="both")
     s.add_argument("--video", choices=("none", "test", "real"), default="none")
+    s.add_argument("--head-size", type=parse_size, default=(1920, 1080),
+                   help="head camera WxH with --video real (default 1920x1080, the Brio's best)")
+    s.add_argument("--head-quality", type=int, default=75,
+                   help="re-encode head frames at this JPEG quality on the Jetson's hardware (0: send the camera's own)")
     s.add_argument("--video-delay-ms", type=float, default=60.0)
     s.add_argument("--sim-battery", choices=("normal", "low", "charging_in_place", "charging_locked", "stranded"))
     s.add_argument("--sim-battery-after-s", type=float, default=0.0)
