@@ -38,11 +38,16 @@ Regenerate the cross-language test fixtures after a protocol change: `cd teleop/
 cd teleop/teleopd
 .venv/bin/python -m teleopd serve --sim                  # udp/47100; --arms right, --video test, --sim-battery low --sim-battery-after-s 30
 .venv/bin/python -m teleopd pair --host <this Mac's IP> --out pair.cfg
-adb push pair.cfg /sdcard/Android/data/org.gerdoo.teleop/files/pair.cfg   # then delete the local pair.cfg
+adb push pair.cfg /data/local/tmp/pair.cfg
+adb shell run-as org.gerdoo.teleop sh -c 'cp /data/local/tmp/pair.cfg files/pair.cfg'
+adb shell rm /data/local/tmp/pair.cfg               # then delete the local pair.cfg too
+adb shell am force-stop org.gerdoo.teleop           # the app reads pair.cfg at start
 ```
 
-The pairing key lives in `~/.config/gerdoo/teleop_key` (mode 600) and in the app's private files. Never commit
-`pair.cfg` (it is git-ignored).
+The app reads `user://pair.cfg`, which on the Quest is its internal storage (`/data/data/org.gerdoo.teleop/files`),
+reachable only through `run-as` on a debug build. A push to `/sdcard/Android/data/…/files` lands where the app never
+looks (2026-12-07: the headset kept using an old pairing and showed "no link"). The pairing key lives in
+`~/.config/gerdoo/teleop_key` (mode 600) and in the app's private files. Never commit `pair.cfg` (it is git-ignored).
 
 **Pairing without a cable (phase 6):** an app with no `pair.cfg` looks for Gerdoo on the network by itself and
 shows the robot's address and **this headset's 4-digit number**. The robot's touchscreen says "A VR headset wants
@@ -86,9 +91,14 @@ Someone watches the robot the whole time. Arms stay off (`--arms-robot none`).
 2. On the robot: `cd ~/teensy_microros && make upload && make health`. The firmware is now Triple Serial
    (console `-if00`, micro-ROS `-if02`, realtime `-if04`); restart `micro-ros-agent` after flashing.
 3. Neck ranges (torque off, the neck moved by hand): read each servo with `BUS POS 21` / `BUS POS 22` at straight
-   ahead and level, then at each limit (pan ±90°, tilt −15° and +30°). Display = reading mod 4096. Store:
+   ahead and level, then at each limit (pan ±90°, tilt −15° and +30°). Display = reading mod 4096. `NECK RANGE`
+   needs lo ≤ hi, so the reading must not wrap (4095 → 0) inside the travel: if straight ahead or level reads far
+   from 2048, hold it there and run `NECK CENTER pan` (or `tilt`) first, which rewrites the servo's offset so the
+   held pose reads 2048 (on the robot, 2026-12-07: pan 4047 → 2049). Store:
    `NECK RANGE pan <lo> <hi>` and `NECK RANGE tilt <lo> <hi>`.
-4. Sign: turn the neck left by hand; if the pan reading goes up, the pan sign is +1. Tilt up: same for tilt.
+4. Sign: turn the neck to the **robot's** left by hand (your right when you face it); if the pan reading goes up,
+   the pan sign is +1. Tilt up: same for tilt. Check in the headset and flip a sign with `cal-set` if a direction
+   is reversed (2026-12-07: pan ended at −1, tilt at +1, after one wrong flip of tilt).
 5. Calibration for teleopd:
    `~/teleop/teleopd/.venv/bin/python -m teleopd cal-set neck_pan --id 21 --center <ahead> --sign <±1> --lo <lo> --hi <hi>`
    and the same for `neck_tilt --id 22` (center = level).

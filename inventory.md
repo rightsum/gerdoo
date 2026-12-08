@@ -204,7 +204,7 @@ Power comes from the Jetson over USB. **`VIN` stays empty** (max 5.5 V).
 | 2 / 3 | empty (old SG90 neck; the neck is on the servo bus now) | | 3.3V | 3.3 V strip |
 | 4 | D4184 `PWM` (LED strip) | | 23 / 22 | right IBT-2 LPWM / RPWM |
 | 5 / 6 | left IBT-2 RPWM / LPWM | | 21 | right IBT-2 R_EN + L_EN, 10 kΩ to GND |
-| 7 | left IBT-2 R_EN + L_EN, 10 kΩ to GND | | 20–16 | empty |
+| 7 | left IBT-2 R_EN + L_EN, 10 kΩ to GND | | 20–16 | **19:** DHT22 `out` (data), from 2026-12-07 · 20, 18–16 empty |
 | 8–12 | empty | | 15 (A1) | photoresistor `S` |
 | 3.3V | 3.3 V strip | | 14 (A0) | voltage sensor `S` |
 | 24–27 | empty | | 13 | empty (onboard LED) |
@@ -215,8 +215,8 @@ Power comes from the Jetson over USB. **`VIN` stays empty** (max 5.5 V).
 | | | | 36 / 35 | front-right ultrasonic ECHO / TRIG |
 | | | | 34 / 33 | front-left ultrasonic ECHO / TRIG |
 
-- **3.3 V loads (9 wires, under 100 mA):** both IBT-2 `VCC` (header pin 7), both encoders, the 4 HC-SR04P and the photoresistor. Two 3.3V screws can't take 9 wires, so run each to a small terminal strip.
-- **Logic grounds:** IBT-2 header pin 8 (×2), encoders, ultrasonics, photoresistor, voltage sensor `−`, D4184 header `GND`, servo adapter UART `GND`. Use the ground board when the Teensy's GND screws run out.
+- **3.3 V loads (10 wires, under 100 mA):** both IBT-2 `VCC` (header pin 7), both encoders, the 4 HC-SR04P, the photoresistor and the DHT22 `+` (**3.3 V, never 5 V**: its module pull-up would put 5 V on pin 19). Two 3.3V screws can't take 10 wires, so run each to a small terminal strip.
+- **Logic grounds:** IBT-2 header pin 8 (×2), encoders, ultrasonics, photoresistor, DHT22 `−`, voltage sensor `−`, D4184 header `GND`, servo adapter UART `GND`. Use the ground board when the Teensy's GND screws run out.
 
 ---
 
@@ -1206,6 +1206,8 @@ Set both with a meter and **no pack connected**, then connect. Add a **Schottky 
 - **Status:** In the pack (log 066). Replaces the two Heltec boards; one BMS for the whole 3S2P pack
 - **Size:** body 99.6 × 64.9 × 13 mm (about 123 × 65 with the lugs and ears); 4 × M3 holes: 2 ear holes at the plug end 45.6 apart, 2 in the tab between the lugs 25.3 apart, 107.5 mm between the pairs
 - **Ports:** B− and P− lugs at one end; white balance plug (black B0 + 3 red), NTC-A and UART-1 on the long side. The UART ground is B−: wire it to the Teensy only through an isolator (log 062)
+- **Read over Bluetooth instead (log 070):** the module is named "Gerdoo Battery"; K series (hw `H2.1_103E_30XF`, sw `12_240601_K00T`, BT `V6.1.0`). It answers only the new Daly format (`D2 03 …`, registers 0..61); no password to read. Current is positive when charging. Register map: the battery-rules design in `docs/superpowers/specs/`
+- **Settings to fix:** capacity reads 30 Ah (pack is 8 Ah); 0 % / 100 % calibration voltages unset
 - **Rule:** only the cells' B− lead goes to B−. Every load, the charger and the GND board return to P− (through the fuse box − bus)
 
 ### Daly 3S BMS, 60 A, plain (spare)
@@ -1215,11 +1217,13 @@ Set both with a meter and **no pack connected**, then connect. Add a **Schottky 
 - **Link:** Amazon.de B07XXTQPKL · €12.74
 - **Specs:** ATC/ATO blade fuses, 30 A per circuit, 100 A total, 32 V DC; LEDs light across a blown fuse only. About 87 × 87 × 36 mm with the lid; **32 mm without it**, plus the fuses above that; holes on a 70 × 70 mm square
 - **Status:** On bridge v5, lid off, 4 × M3 countersunk from under the deck (logs 067, 069). Outputs in log 068
+- **As wired (2026-12-02, log 070):** B+ enters through an output slot with a 30 A blade (main fuse and off switch; fuses pass current both ways). The + stud is unused and live: keep it covered. Charger BAT+ on its own 5 A slot. Daly P− on the − stud. Remaining slots: drive L 20 A, drive R 20 A, arms 15 A, small loads together 10 A (LED buck, XVF3800, hub + neck buck). B+ is a tinned end under the screw: crimp a ring before hard driving
 
 ### IP2365 3S charger board (Youmile, 2-pack)
 - **Link:** Amazon.de B0FB8DN2FP · €10.99
 - **Specs:** 4.5–26 V in, 1S–4S by solder jumper (**bridge only 3S**), up to 3 A (40 W), 2.5 A input limit; 36 × 17 mm; IN− and BAT− common; runs warm (heatsink up). Removing the "IB" resistor gives 1.5 A
 - **Status:** Spot on bridge v5 (log 067). Second board is a spare
+- **Fitted (log 070):** 3S pad (second from the top) bridged; 12.4 V with no battery; charges at 3.1–3.3 A; board about 55 °C in open air, so stand it off PLA (softens at 55–60 °C) or use a PETG carrier. LED flashes purple while charging. Wiring picture: `docs/images/2026-12-02-ip2365-3s2p-wiring.png`
 
 ### Waveshare UPS Module (C) for Jetson Orin Nano Super
 - **Store:** Development Board Store
@@ -1613,8 +1617,12 @@ Divider polarity varies by batch. Firmware has an `LDR_BRIGHT_IS_HIGH` constant 
 - **Mounted in:** the ring sits in the front cover's reactor cup. The core board is on
   the 2nd floor, and the speaker hangs under the 3rd floor (log 030).
 - **On the Jetson:** USB `2886:001e`, ALSA card name **`C16K6Ch`** — it arrived already
-  on the **6-channel USB firmware**, no flashing needed. Playback 2 ch, capture 6 ch,
-  both **16 kHz S16_LE only**.
+  on the **6-channel USB firmware**. Playback 2 ch, capture 6 ch, both **16 kHz S16_LE only**.
+- **Firmware:** Flex **v1.0.4** `respeaker_flex_usb_c16k6ch_v1.0.4.bin` since 2026-12-08 (was 1.0.0, log 073),
+  from [respeaker/reSpeaker_Flex](https://github.com/respeaker/reSpeaker_Flex/tree/main/xmos_firmwares/usb)
+  (`c` = Circular-4; never flash an `l` or a 4-Mic Array image). v1.0.1 fixed the stuck state after a USB bus
+  reset (logs 037, 073). Flash over USB while it runs, no buttons:
+  `dfu-util -d 2886:001e -R -e -a 1 -D <file>.bin`. A copy of the image is in `~/respeaker_flex_fw/` on the robot.
 
 It is the robot's only microphone and only speaker. Echo cancellation happens **in
 the hardware**, against the exact samples it plays, on one clock. There is no software
@@ -1625,8 +1633,15 @@ echo handling anywhere in the stack any more — see log 018.
 | Ch | Signal | Used by |
 |---|---|---|
 | 0 | Processed: AEC + beamforming + noise suppression + AGC | **everything**, as `gerdoo_mic` |
-| 1 | ASR beam (auto-selected), same chain, about half the level of ch0 | — |
-| 2–5 | The four raw microphones, **not** echo-cancelled | — |
+| 1 | ASR output (`AUDIO_MGR_OP_R` = 7, 3). Not echo-free: 32 dB up while the speaker played noise, when ch0 didn't move | — |
+| 2–5 | The four raw microphones 0–3 (`AUDIO_MGR_OP_CH3..6` = 1, 0..3), **not** echo-cancelled | — |
+
+⚠️ **Record the 6 channels with the source's own channel map**, or PulseAudio remixes them:
+`parec --channels=6 --channel-map=front-left,front-right,rear-left,rear-right,front-center,lfe`.
+Without it, ch2 came back identical to ch5 and ch1 at exactly half of ch0 (log 073; this table used to
+say ch1 is half of ch0, from the same mistake). The four raw mics sit at (±22, ±22) mm
+(`AEC_MIC_ARRAY_GEO`). The routing commands `AUDIO_MGR_OP_CH3..6` (35/28..31) are only in the Flex repo's
+`xvf_host.py`; `~/respeaker_flex_fw/xvf.py` on the robot adds them to the 4-Mic Array tool.
 
 ⚠️ **Never let an application open the 6-channel source directly.** Firefox downmixes
 it, blending the raw mics back in and undoing the echo cancellation. `audio-setup.sh`
