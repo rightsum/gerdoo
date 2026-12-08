@@ -5,9 +5,10 @@
 *Gerdoo* (گردو) means walnut in Persian. Small thing, hard shell, a lot inside. The name felt right.
 
 <p>
-  <img src="docs/images/gerdoo-wip.jpg" alt="Gerdoo, mid-build" width="32%">
-  <img src="docs/images/gerdoo-wip-2.jpg" alt="Gerdoo with the front cover, both arms and the head on, November 2026" width="32%">
-  <img src="docs/images/gerdoo-wip-3.jpg" alt="Gerdoo in December 2026: wrist cameras on both arms, the head camera on top of the face screen, the chest light and the LED smile lit" width="32%">
+  <img src="docs/images/gerdoo-wip.jpg" alt="Gerdoo, mid-build" width="24%">
+  <img src="docs/images/gerdoo-wip-2.jpg" alt="Gerdoo with the front cover, both arms and the head on, November 2026" width="24%">
+  <img src="docs/images/gerdoo-wip-wiring.jpg" alt="Gerdoo with the front cover off, December 2026: the three floors of wiring, the wrist cameras, the head camera and the LiDAR on top" width="24%">
+  <img src="docs/images/gerdoo-wip-3.jpg" alt="Gerdoo in December 2026: wrist cameras on both arms, the head camera on top of the face screen, the chest light and the LED smile lit" width="24%">
 </p>
 
 *Gerdoo, mid-build. A work in progress, like this README.*
