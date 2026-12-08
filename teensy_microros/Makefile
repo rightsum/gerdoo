@@ -21,7 +21,7 @@
 #   3. /dev/ttyACM<N> is NOT stable — observed moving 0 -> 1 -> 0 with nothing
 #      unplugged. Always address the board by its by-id serial-number symlink.
 
-FQBN  := teensy:avr:teensy41:usb=serial2,speed=600,opt=o2std,keys=en-us
+FQBN  := teensy:avr:teensy41:usb=serial3,speed=600,opt=o2std,keys=en-us
 BAUD  := 115200
 MCU   := TEENSY41
 
@@ -29,9 +29,10 @@ BUILD_DIR := $(CURDIR)/build
 ACLI      := $(shell command -v arduino-cli 2>/dev/null || echo $$HOME/.local/bin/arduino-cli)
 TLOADER   := $(shell command -v teensy_loader_cli 2>/dev/null || echo $$HOME/.local/bin/teensy_loader_cli)
 
-# arduino-cli emits "<sketch>.ino.hex". Derive the name from the sketch actually
-# present so renaming the directory cannot break the flash step.
-SKETCH := $(notdir $(firstword $(wildcard $(CURDIR)/*.ino)))
+# arduino-cli emits "<sketch>.ino.hex", and the sketch is the .ino named after
+# its directory (Arduino's rule). Not "the first .ino": since rt_link.ino joined
+# teensy_microros.ino, that picked rt_link.ino.hex, which is never built.
+SKETCH := $(notdir $(CURDIR)).ino
 HEX    := $(BUILD_DIR)/$(SKETCH).hex
 
 # Stable name, keyed on the board's own serial number. Survives re-enumeration
@@ -42,7 +43,7 @@ ifeq ($(PORT),)
   PORT := $(shell ls /dev/ttyACM* 2>/dev/null | head -n 1)
 endif
 
-.PHONY: all compile upload monitor health ports clean info
+.PHONY: all compile upload monitor health ports clean info host-test
 
 all: upload health
 
@@ -94,6 +95,12 @@ health:
 monitor:
 	@test -n "$(PORT)" || { echo "No serial port. Board is probably in RawHID — run 'make ports'."; exit 1; }
 	@python3 health_check.py --port $(PORT) --baud $(BAUD) --monitor 10
+
+# Host tests of the pure realtime modules (rt/*.h), compiled for the machine running make.
+host-test:
+	@mkdir -p $(BUILD_DIR)
+	clang++ -std=c++17 -Wall -Wextra -I. tests/host_tests.cpp -o $(BUILD_DIR)/host_tests
+	$(BUILD_DIR)/host_tests
 
 clean:
 	rm -rf $(BUILD_DIR)

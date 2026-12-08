@@ -15,6 +15,7 @@ import json
 import os
 import time
 import queue
+import socket
 import subprocess
 import threading
 
@@ -123,11 +124,13 @@ def save_state(state):
 
 # --- Pub/sub for Server-Sent Events ---------------------------------------
 def broadcast(payload):
+    """To every SSE subscriber; the VR keys (a pairing code among them) only to the kiosk on this machine."""
+    lan = {k: v for k, v in payload.items() if k != "vr"}
     dead = []
     with _sub_lock:
         for q in _subscribers:
             try:
-                q.put_nowait(payload)
+                q.put_nowait(payload if getattr(q, "local", False) else lan)
             except queue.Full:
                 dead.append(q)
         for q in dead:
@@ -195,20 +198,135 @@ def face():
     return resp
 
 
+# What the VR teleop service (teleopd) asks the touchscreen to show: a pairing code, "Headset paired", "Stopped".
+# In memory only: a restart clears it, and it is never written to state.json.
+_vr = {}
+_vr_lock = threading.Lock()
+VR_KEYS = ("pair_code", "pair_until", "paired", "live", "stopped", "pair_request", "pair_request_until",
+           "pair_failed", "headset_fp")
+
+
+def vr_state():
+    with _vr_lock:
+        return dict(_vr)
+
+
 @app.route("/api/state")
 def api_state():
-    return jsonify(load_state())
+    """Public: mood and colour. The VR keys (a pairing code) only for this machine (the kiosk, teleopd)."""
+    return jsonify({**load_state(), "vr": vr_state()} if local_only() else load_state())
+
+
+VR_CONTROL_PORT = 47121   # teleopd listens here on 127.0.0.1 for the touchscreen's stop / resume
+
+
+def _tell_teleopd(msg: bytes) -> None:
+    """Best effort: if teleopd is down the Teensy's RT STOP still holds everything limp."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.sendto(msg, ("127.0.0.1", VR_CONTROL_PORT))
+        s.close()
+    except OSError:
+        pass
+
+
+def _vr_set(**kv):
+    with _vr_lock:
+        _vr.update(kv)
+        out = dict(_vr)
+    broadcast({**load_state(), "vr": out})
+    return out
+
+
+@app.route("/api/vr/status")
+def api_vr_status():
+    """For teleopd at start (localhost): is the Teensy latched by a touchscreen stop (RT STATUS latched=1)?"""
+    if not local_only():
+        return jsonify(error="local only"), 403
+    latched = None
+    try:
+        line = teensy.send("RT STATUS", lambda l: l.startswith("RT active="), timeout=1.5)
+        if line:
+            latched = " latched=1" in line
+    except teensy.TeensyError:
+        pass
+    return jsonify(latched=latched, stopped=bool(vr_state().get("stopped")))
+
+
+@app.route("/api/vr/pair", methods=["POST"])
+def api_vr_pair():
+    """A tap on "Pair" on the touchscreen: only then does teleopd show a pairing code."""
+    if not local_only():
+        return jsonify(error="local only"), 403
+    _tell_teleopd(b"GDX1pair")
+    return jsonify(ok=True)
+
+
+@app.route("/api/vr/stop", methods=["POST"])
+def api_vr_stop():
+    """The touchscreen's hold-to-stop (spec 6.10): VR control ends and the Teensy goes limp and latched."""
+    if not local_only():
+        return jsonify(error="local only"), 403
+    _tell_teleopd(b"GDX1stop")
+    vr = _vr_set(stopped=True)
+    try:
+        reply = teensy.send("RT STOP", lambda line: line.startswith("RT STOP"), timeout=3.0)
+    except teensy.TeensyError as e:
+        return jsonify(ok=False, error=str(e), vr=vr), 503
+    return jsonify(ok=reply is not None, reply=reply, vr=vr), (200 if reply else 503)
+
+
+@app.route("/api/vr/resume", methods=["POST"])
+def api_vr_resume():
+    """Release the touchscreen stop: the Teensy accepts frames again; the operator re-arms with X / A."""
+    if not local_only():
+        return jsonify(error="local only"), 403
+    try:
+        reply = teensy.send("RT RESUME", lambda line: line.startswith("RT RESUME"), timeout=3.0)
+    except teensy.TeensyError as e:
+        reply, err = None, str(e)
+    else:
+        err = None
+    if reply is None:   # the Teensy may still be latched: keep the stop (and its release button) showing
+        return jsonify(ok=False, error=err or "no reply from the Teensy", vr=vr_state()), 503
+    _tell_teleopd(b"GDX1resume")
+    return jsonify(ok=True, reply=reply, vr=_vr_set(stopped=False))
+
+
+@app.route("/api/vr/screen", methods=["POST"])
+def api_vr_screen():
+    """teleopd (localhost only) sets what the face page shows for VR: the pairing code and the paired notice."""
+    if not local_only():
+        return jsonify(error="local only"), 403
+    data = request.get_json(silent=True) or {}
+    with _vr_lock:
+        for k in VR_KEYS:
+            if k in data:
+                _vr[k] = data[k]
+        if data.get("paired"):
+            _vr["paired_at"] = time.time()
+        out = dict(_vr)
+    broadcast({**load_state(), "vr": out})
+    return jsonify(vr=out)
+
+
+def sse_prime(local: bool) -> dict:
+    """The first SSE message: the current state, with the VR keys for the local kiosk only."""
+    return {**load_state(), "vr": vr_state()} if local else load_state()
 
 
 @app.route("/api/events")
 def api_events():
+    local = local_only()
+
     def stream():
         q = queue.Queue(maxsize=10)
+        q.local = local
         with _sub_lock:
             _subscribers.add(q)
         try:
             # Prime the connection with the current state.
-            yield "data: " + json.dumps(load_state()) + "\n\n"
+            yield "data: " + json.dumps(sse_prime(local)) + "\n\n"
             while True:
                 try:
                     payload = q.get(timeout=20)
@@ -674,10 +792,19 @@ def control():
     return resp
 
 
+@app.route("/api/face/options")
+def api_face_options():
+    """The mood and colour choices (public lists only; the config file also holds the password hash)."""
+    cfg = load_config()
+    return jsonify(moods=[m["id"] for m in cfg.get("moods", [])], colors=list(cfg.get("colors", [])))
+
+
 @app.route("/api/state", methods=["POST"])
 def api_set_state():
-    """Set the mood and/or eye colour. Body may contain either or both."""
-    if not logged_in():
+    """Set the mood and/or eye colour. Body may contain either or both.
+
+    teleopd (the VR headset's menu) calls this from localhost without a session, like the other panel routes."""
+    if not (logged_in() or local_only()):
         return jsonify(error="unauthorized"), 401
     data = request.get_json(silent=True) if request.is_json else request.form
     data = data or {}

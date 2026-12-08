@@ -15,25 +15,33 @@
 
 set -u
 
-# Keyed on this board's serial number, not a glob: once the arm Teensy is added
-# a glob would race between two boards. Update if the board is replaced.
-DEV="${TEENSY_DEV:-/dev/serial/by-id/usb-Teensyduino_Dual_Serial_19627940-if02}"
+# Keyed on this board's serial number, so a second Teensy can never be picked
+# up. Update if the board is replaced. The USB mode is matched loosely: micro-ROS
+# is interface 02 both in Dual Serial (microros-0.5.x) and in the realtime
+# firmware's Triple Serial (console 00, micro-ROS 02, realtime 04).
+SERIAL="${TEENSY_SERIAL:-19627940}"
 BAUD="${TEENSY_BAUD:-115200}"
 WAIT_SECS="${TEENSY_WAIT:-60}"
+find_dev() {
+    if [ -n "${TEENSY_DEV:-}" ]; then echo "$TEENSY_DEV"; return; fi
+    ls /dev/serial/by-id/usb-Teensyduino_*Serial_"${SERIAL}"-if02 2>/dev/null | head -n 1
+}
 
 ROS_SETUP=/opt/ros/humble/setup.bash
 WS_SETUP="$HOME/ros2_ws/install/local_setup.bash"
 AGENT="$HOME/ros2_ws/install/micro_ros_agent/lib/micro_ros_agent/micro_ros_agent"
 
+DEV=""
 for i in $(seq 1 "$WAIT_SECS"); do
-    [ -e "$DEV" ] && break
-    [ "$i" = 1 ] && echo "waiting for $DEV ..."
+    DEV=$(find_dev)
+    [ -n "$DEV" ] && [ -e "$DEV" ] && break
+    [ "$i" = 1 ] && echo "waiting for the Teensy (serial $SERIAL, interface 02) ..."
     sleep 1
 done
 
-if [ ! -e "$DEV" ]; then
-    echo "ERROR: $DEV did not appear after ${WAIT_SECS}s." >&2
-    echo "  Is the Teensy plugged in and in Dual Serial mode (lsusb: 16c0:048b)?" >&2
+if [ -z "$DEV" ] || [ ! -e "$DEV" ]; then
+    echo "ERROR: no Teensy micro-ROS port (serial $SERIAL, -if02) after ${WAIT_SECS}s." >&2
+    echo "  Is it plugged in and in a serial USB mode (lsusb: 16c0:048b Dual, 16c0:048c Triple)?" >&2
     exit 1
 fi
 

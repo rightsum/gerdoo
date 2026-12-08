@@ -5,8 +5,9 @@
 *Gerdoo* (گردو) means walnut in Persian. Small thing, hard shell, a lot inside. The name felt right.
 
 <p>
-  <img src="docs/images/gerdoo-wip.jpg" alt="Gerdoo, mid-build" width="49%">
-  <img src="docs/images/gerdoo-wip-2.jpg" alt="Gerdoo with the front cover, both arms and the head on, November 2026" width="49%">
+  <img src="docs/images/gerdoo-wip.jpg" alt="Gerdoo, mid-build" width="32%">
+  <img src="docs/images/gerdoo-wip-2.jpg" alt="Gerdoo with the front cover, both arms and the head on, November 2026" width="32%">
+  <img src="docs/images/gerdoo-wip-3.jpg" alt="Gerdoo in December 2026: wrist cameras on both arms, the head camera on top of the face screen, the chest light and the LED smile lit" width="32%">
 </p>
 
 *Gerdoo, mid-build. A work in progress, like this README.*
@@ -27,8 +28,9 @@ I've been building things since my teenage years, when I sold my first piece of 
 - **Has a heart.** A 1.69" LCD in the chest, driven from the Jetson's SPI, glows like an arc reactor and follows the voice state and the battery.
 - **Has two arms.** Two ElRobot arms (16 STS3215 servos) and the neck (2 more) share one serial bus, and each arm has its own camera. All 18 servos answer on the bus and the arms move from the control panel; calibration is still in progress.
 - **Has wheels and sonar.** Two geared motors with hardware-decoded encoders and 4 ultrasonic sensors, run and read from a control-panel card. Timed test runs only so far, no driving on its own yet.
+- **Looks through a VR headset.** A native Meta Quest 3S app ([`teleop/`](teleop/)): the neck follows your head and the head camera streams 1080p at about 24 fps, re-encoded on the Jetson's JPEG hardware. Arms, wheels, recording and the menus are written and tested in the simulator, not yet on the robot.
 - **Has a twin.** A [browser simulator](https://rightsum.github.io/gerdoo/) of the whole robot, with physics, used to check reach, clearances and tipping before printing.
-- **Keeps a lab notebook.** 69 logged write-ups of problems, wrong turns, root causes and fixes in [`docs/logs/`](docs/logs/), now one per working day
+- **Keeps a lab notebook.** 73 logged write-ups of problems, wrong turns, root causes and fixes in [`docs/logs/`](docs/logs/), now one per working day
 
 Everything below is working documentation, written for me and for the agents helping me build this as much as for you.
 

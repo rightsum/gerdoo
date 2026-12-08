@@ -1,0 +1,6 @@
+{
+ "code": "123456",
+ "nonce_hex": "000102030405060708090a0b0c0d0e0f",
+ "pub_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArGQSdGvtIvpyipY5f4QA\nlLlQH7Qe2q7tALaNzotNFZJYmLAmoOd7xyECIPxvl1jMHvqdOi3G4ea5ONgbjJtX\nPZZWtP/SRept8qMzKsU7k1OkknteKu0omefynLureb2o/ioq/ZK6iSnrOK3fCPPp\nQA7ZJIPc15tbE8Uqx9rSitBcWyNVOuOMsJ8NaBeEPa5914rVbnVVWKxEMR8hhCJ3\nnKwYv0tg+7QAhx99T2YUqEZRt3ONCF8x0jrnwLYrc8YlAp0Qy930/xthoTWtu5k5\naR77fRJycMDpH1xccPCn7PCMmgpshmrklTbgAVqJnrAMUlV1lQFsV+Xlh1F1Awt7\ngQIDAQAB\n-----END PUBLIC KEY-----\n",
+ "fingerprint": "5156"
+}

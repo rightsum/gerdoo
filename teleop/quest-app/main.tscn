@@ -1,0 +1,116 @@
+[gd_scene load_steps=17 format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="1"]
+[ext_resource type="Script" path="res://net/link.gd" id="2"]
+[ext_resource type="Script" path="res://xr/input_reader.gd" id="3"]
+[ext_resource type="Script" path="res://net/video_receiver.gd" id="4"]
+[ext_resource type="Script" path="res://sim/sim_cameras.gd" id="5"]
+[ext_resource type="Script" path="res://xr/head_patch.gd" id="6"]
+[ext_resource type="Script" path="res://hud/hud.gd" id="7"]
+[ext_resource type="Script" path="res://hud/rings.gd" id="8"]
+[ext_resource type="Script" path="res://hud/arms_layout.gd" id="9"]
+[ext_resource type="Script" path="res://xr/desktop_driver.gd" id="10"]
+[ext_resource type="Script" path="res://hud/drive_warn.gd" id="11"]
+[ext_resource type="Script" path="res://hud/menu.gd" id="12"]
+[ext_resource type="Script" path="res://xr/pointer.gd" id="13"]
+[ext_resource type="Script" path="res://hud/rec_panel.gd" id="14"]
+[ext_resource type="Script" path="res://net/pairing.gd" id="15"]
+[ext_resource type="Script" path="res://hud/keypad.gd" id="16"]
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1")
+
+[node name="XROrigin3D" type="XROrigin3D" parent="."]
+
+[node name="XRCamera3D" type="XRCamera3D" parent="XROrigin3D"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 0)
+
+[node name="Left" type="XRController3D" parent="XROrigin3D"]
+tracker = &"left_hand"
+pose = &"aim"
+
+[node name="Right" type="XRController3D" parent="XROrigin3D"]
+tracker = &"right_hand"
+pose = &"aim"
+
+[node name="Link" type="Node" parent="."]
+script = ExtResource("2")
+
+[node name="Input" type="Node" parent="." node_paths=PackedStringArray("camera", "left", "right", "link")]
+script = ExtResource("3")
+camera = NodePath("../XROrigin3D/XRCamera3D")
+left = NodePath("../XROrigin3D/Left")
+right = NodePath("../XROrigin3D/Right")
+link = NodePath("../Link")
+
+[node name="Video" type="Node" parent="."]
+script = ExtResource("4")
+
+[node name="Sim" type="Node" parent="."]
+script = ExtResource("5")
+
+[node name="HeadPatch" type="Node3D" parent="." node_paths=PackedStringArray("camera")]
+script = ExtResource("6")
+camera = NodePath("../XROrigin3D/XRCamera3D")
+
+[node name="Hud" type="Node3D" parent="." node_paths=PackedStringArray("camera", "link", "input")]
+script = ExtResource("7")
+camera = NodePath("../XROrigin3D/XRCamera3D")
+link = NodePath("../Link")
+input = NodePath("../Input")
+
+[node name="Arms" type="Node3D" parent="Hud" node_paths=PackedStringArray("link", "head_patch")]
+script = ExtResource("9")
+link = NodePath("../../Link")
+head_patch = NodePath("../../HeadPatch")
+
+[node name="Rings" type="Node3D" parent="." node_paths=PackedStringArray("link", "left", "right")]
+script = ExtResource("8")
+link = NodePath("../Link")
+left = NodePath("../XROrigin3D/Left")
+right = NodePath("../XROrigin3D/Right")
+
+[node name="Desktop" type="Node" parent="." node_paths=PackedStringArray("input", "link")]
+script = ExtResource("10")
+input = NodePath("../Input")
+link = NodePath("../Link")
+
+[node name="DriveWarn" type="Node3D" parent="." node_paths=PackedStringArray("link", "input", "head_patch", "hud")]
+script = ExtResource("11")
+link = NodePath("../Link")
+input = NodePath("../Input")
+head_patch = NodePath("../HeadPatch")
+hud = NodePath("../Hud")
+
+[node name="Pointer" type="Node3D" parent="." node_paths=PackedStringArray("right", "input")]
+script = ExtResource("13")
+right = NodePath("../XROrigin3D/Right")
+input = NodePath("../Input")
+
+[node name="Menu" type="Node" parent="." node_paths=PackedStringArray("link", "input", "hud", "pointer")]
+script = ExtResource("12")
+link = NodePath("../Link")
+input = NodePath("../Input")
+hud = NodePath("../Hud")
+pointer = NodePath("../Pointer")
+
+[node name="Status" type="Label3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, -2)
+pixel_size = 0.002
+text = "Gerdoo Teleop · not connected"
+
+[node name="RecPanel" type="Node" parent="." node_paths=PackedStringArray("link", "input", "hud", "pointer")]
+script = ExtResource("14")
+link = NodePath("../Link")
+input = NodePath("../Input")
+hud = NodePath("../Hud")
+pointer = NodePath("../Pointer")
+
+[node name="Pairing" type="Node" parent="."]
+script = ExtResource("15")
+
+[node name="Keypad" type="Node" parent="." node_paths=PackedStringArray("hud", "pointer", "pairing")]
+script = ExtResource("16")
+hud = NodePath("../Hud")
+pointer = NodePath("../Pointer")
+pairing = NodePath("../Pairing")

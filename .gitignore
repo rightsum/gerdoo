@@ -20,3 +20,11 @@ EOF
 
 # ML model weights — 8 MB, downloaded on the robot, not source
 robot-face/models/
+
+# VR teleop: pairing secrets, venvs, Godot caches and builds
+teleop/**/pair.cfg
+teleop/**/.venv/
+teleop/quest-app/build/
+teleop/quest-app/.godot/
+teleop/quest-app/android/
+teleop/quest-app/addons/

@@ -48,6 +48,12 @@
 */
 
 #include "arm_types.h"
+#include "src/rt/cobs.h"     // realtime link for VR teleop (rt_link.ino)
+#include "src/rt/frames.h"
+#include "src/rt/safety.h"
+#include "src/rt/sts.h"
+#include "src/rt/drive.h"
+#include "src/rt/rt_logic.h"
 #include <EEPROM.h>
 #include <micro_ros_arduino.h>
 
@@ -1182,6 +1188,7 @@ void armRange(Arm &a, int joint, int lo, int hi) {
 }
 
 void armWatchdog() {
+  if (rtIsActive()) return;               // the realtime loop reads every servo itself
   if (millis() - armLastWatch < ARM_WATCH_MS) return;
   armLastWatch = millis();
   for (Arm &a : arms) {
@@ -1449,6 +1456,7 @@ volatile uint32_t sonarRiseUs[SONAR_N], sonarFallUs[SONAR_N];
 volatile uint8_t sonarEdges[SONAR_N];       // bit 0 = rose, bit 1 = fell
 float sonarCm[SONAR_N];
 SonarState sonarState[SONAR_N];
+uint32_t sonarReadAt[SONAR_N];               // millis when each sensor's last slot closed (realtime stop rule)
 uint8_t sonarIdx = 0;
 uint32_t sonarSlotStart = 0;
 uint32_t sonarWatchUntil = 0, lastSonarWatch = 0;
@@ -1485,7 +1493,8 @@ void sonarUpdate() {
     if (!(e & 1))                              { sonarState[i] = SONAR_SILENT; sonarCm[i] = -1; }
     else if (!(e & 2) || w > SONAR_MAX_ECHO_US) { sonarState[i] = SONAR_FAR;   sonarCm[i] = -1; }
     else                                       { sonarState[i] = SONAR_OK;    sonarCm[i] = w / 58.0f; }
-    sonarIdx = (sonarIdx + 1) % SONAR_N;
+    sonarReadAt[i] = now;
+    sonarIdx = rtNextSonar(sonarIdx);          // while driving: only the pair facing the travel direction
   }
   uint8_t i = sonarIdx;                        // fire the next one
   sonarEdges[i] = 0;
@@ -1557,6 +1566,11 @@ void driveWatchUpdate() {
 void motorCommand(const char *rest) {
   if (strcmp(rest, "STOP") == 0) {
     for (Drive &d : drives) driveStop(d, "command");
+    if (rtIsActive()) {                       // the realtime loop would re-enable the bridges next tick
+      rtDriveStopLatch();
+      Serial.println("MOTOR stopped (realtime: wheels latched off until RT STOP, RT RESUME)");
+      return;
+    }
     Serial.println("MOTOR stopped");
     return;
   }
@@ -1573,6 +1587,20 @@ void handleCommand(char *cmd) {
   size_t n = strlen(cmd);
   while (n > 0 && (cmd[n - 1] == '\r' || cmd[n - 1] == ' ')) cmd[--n] = '\0';
   if (n == 0) return;
+  // The panel's Release (ARM x TORQUE OFF) is the bystander stop: during realtime it stops everything, limp.
+  if (rtIsActive() && strncmp(cmd, "ARM ", 4) == 0 && strstr(cmd, " TORQUE OFF")) { rtStop(); return; }
+  if (rtRefuses(cmd)) {
+    Serial.print(cmd);
+    Serial.println(" refused: realtime mode active");
+    return;
+  }
+  if (strcmp(cmd, "RT STOP") == 0)   { rtStop();   return; }
+  if (strcmp(cmd, "RT STATUS") == 0) { rtStatus(); return; }
+  if (strcmp(cmd, "RT RESUME") == 0) { rtResume(); return; }
+  if (strncmp(cmd, "NECK RANGE ", 11) == 0) { neckRangeCmd(cmd + 11); return; }
+  if (strncmp(cmd, "NECK CENTER ", 12) == 0) { neckCenterCmd(cmd + 12); return; }
+  if (strcmp(cmd, "DRIVE CAL") == 0)        { driveCalCmd("");      return; }
+  if (strncmp(cmd, "DRIVE CAL ", 10) == 0)  { driveCalCmd(cmd + 10); return; }
 
   if (strcmp(cmd, "PING") == 0) {
     Serial.print("PONG ");  Serial.println(millis());
@@ -1716,8 +1744,10 @@ void setup() {
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
   armLoadRanges();                      // joint limits, kept in EEPROM (log 028)
+  driveCalLoad();                       // counts per wheel turn (realtime driving refuses without it)
 
   Serial.begin(115200);
+  SerialUSB2.begin(115200);    // realtime link (Triple Serial, usb=serial3)
   // No `while (!Serial)`. Headless robot: blocking on a host that may never
   // open the console would stop the ROS side coming up at all.
 
@@ -1760,7 +1790,9 @@ void setup() {
 }
 
 void loop() {
+  uint32_t loopT0 = micros();
   loopCount++;
+  rtUpdate();
   armWatchdog();
   driveUpdate();
   sonarUpdate();
@@ -1819,12 +1851,13 @@ void loop() {
     case WAITING_AGENT:
       if (now - lastAgentPing >= AGENT_PING_MS) {
         lastAgentPing = now;
-        agentState = (rmw_uros_ping_agent(100, 1) == RMW_RET_OK)
+        agentState = (rmw_uros_ping_agent(rtIsActive() ? 5 : 100, 1) == RMW_RET_OK)
                      ? AGENT_AVAILABLE : WAITING_AGENT;
       }
       break;
 
     case AGENT_AVAILABLE:
+      if (rtIsActive()) break;                // creating entities blocks for agent round trips: not mid-teleop
       if (createEntities()) {
         agentState = AGENT_CONNECTED;
         agentConnects++;
@@ -1839,12 +1872,12 @@ void loop() {
     case AGENT_CONNECTED:
       if (now - lastAgentPing >= AGENT_PING_MS * 4) {
         lastAgentPing = now;
-        if (rmw_uros_ping_agent(200, 1) != RMW_RET_OK) {
+        if (rmw_uros_ping_agent(rtIsActive() ? 5 : 200, 1) != RMW_RET_OK) {
           agentState = AGENT_DISCONNECTED;
           break;
         }
       }
-      rclc_executor_spin_some(&executor, RCL_MS_TO_NS(1));
+      rclc_executor_spin_some(&executor, RCL_MS_TO_NS(rtIsActive() ? 0 : 1));
       break;
 
     case AGENT_DISCONNECTED:
@@ -1894,6 +1927,8 @@ void loop() {
     Serial.print(" bat_v=");         Serial.print(batteryMainV, 2);
     Serial.print(" ldr=");           Serial.print(ldrRaw);
     Serial.print(" strip=");         Serial.print(stripDuty);
+    Serial.print(" loop_max_us=");   Serial.print(rtLoopMaxTake());
     Serial.println();
   }
+  rtNoteLoop(micros() - loopT0);
 }
