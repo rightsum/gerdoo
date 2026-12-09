@@ -91,7 +91,7 @@ Someone watches the robot the whole time. Arms stay off (`--arms-robot none`).
 2. On the robot: `cd ~/teensy_microros && make upload && make health`. The firmware is now Triple Serial
    (console `-if00`, micro-ROS `-if02`, realtime `-if04`); restart `micro-ros-agent` after flashing.
 3. Neck ranges (torque off, the neck moved by hand): read each servo with `BUS POS 21` / `BUS POS 22` at straight
-   ahead and level, then at each limit (pan ±90°, tilt −15° and +30°). Display = reading mod 4096. `NECK RANGE`
+   ahead and level, then at each limit (pan ±43°: further left the head cable is at risk, log 074; tilt −15° and +30°). Display = reading mod 4096. `NECK RANGE`
    needs lo ≤ hi, so the reading must not wrap (4095 → 0) inside the travel: if straight ahead or level reads far
    from 2048, hold it there and run `NECK CENTER pan` (or `tilt`) first, which rewrites the servo's offset so the
    held pose reads 2048 (on the robot, 2026-12-07: pan 4047 → 2049). Store:
