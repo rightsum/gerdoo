@@ -101,7 +101,7 @@ const float TRIP_SPEED_MM_S = 20.0f;
 struct DriveConfig {
   float radius_mm, track_mm, max_duty;
   int16_t v_max, w_max, v_step, w_step;       // mm/s, mrad/s, per tick
-  int8_t dir[2];                              // +1/-1 per wheel (motor and encoder together)
+  int8_t dir[2];                              // +1/-1 per wheel: encoder counts to forward (the motor's sign is the caller's)
 };
 
 struct DriveInputs {

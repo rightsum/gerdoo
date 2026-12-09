@@ -13,6 +13,15 @@
 
 *Gerdoo, mid-build. A work in progress, like this README.*
 
+<p>
+  <a href="https://youtube.com/shorts/qbDC64a7wCU"><img src="docs/images/gerdoo-day-one-video.jpg" alt="Play the Day one video: the first drive as Gerdoo's head camera saw it, with a heads-up display marking the ceiling" width="36%"></a>
+  <img src="docs/images/gerdoo-first-drive.jpg" alt="Gerdoo on the floor after its first drive from the VR headset, December 2026, face screen lit" width="36%">
+</p>
+
+*Day one, 9 December 2026: the first drive from the VR headset. [▶ Watch the 35-second video](https://youtube.com/shorts/qbDC64a7wCU) of what Gerdoo's camera saw.*
+
+**Follow along:** YouTube [@gerdoo_bot](https://www.youtube.com/@gerdoo_bot) · Instagram [@gerdoo_bot](https://www.instagram.com/gerdoo_bot/) and, in Persian, [@gerdoo_bot_fa](https://www.instagram.com/gerdoo_bot_fa/) · TikTok [@gerdoo_bot](https://www.tiktok.com/@gerdoo_bot) · X [@Gerdoo_bot](https://x.com/Gerdoo_bot)
+
 ## Why I'm building this
 
 I've been building things since my teenage years, when I sold my first piece of software over a dial-up connection, and that itch eventually took me to building and leading technology organizations at different sizes. Somewhere along the way I realized the software I'd spent my career building lived inside glass rectangles, while the physical world stayed stubbornly manual. Gerdoo is my attempt to learn this world as I just learn by doing.
@@ -28,10 +37,10 @@ I've been building things since my teenage years, when I sold my first piece of 
 - **Plays video.** Say a title or paste a link and it plays on the kiosk screen, `mpv` driven over its own IPC socket; a call in progress takes priority and the video picks back up where it left off.
 - **Has a heart.** A 1.69" LCD in the chest, driven from the Jetson's SPI, glows like an arc reactor and follows the voice state and the battery.
 - **Has two arms.** Two ElRobot arms (16 STS3215 servos) and the neck (2 more) share one serial bus, and each arm has its own camera. All 18 servos answer on the bus and the arms move from the control panel; calibration is still in progress.
-- **Has wheels and sonar.** Two geared motors with hardware-decoded encoders and 4 ultrasonic sensors, run and read from a control-panel card. Timed test runs only so far, no driving on its own yet.
-- **Looks through a VR headset.** A native Meta Quest 3S app ([`teleop/`](teleop/)): the neck follows your head and the head camera streams 1080p at about 24 fps, re-encoded on the Jetson's JPEG hardware. Arms, wheels, recording and the menus are written and tested in the simulator, not yet on the robot.
+- **Has wheels and sonar.** Two geared motors with hardware-decoded encoders and 4 ultrasonic sensors, run and read from a control-panel card. Driven from the VR headset since 9 December; no driving on its own yet.
+- **Looks through a VR headset.** A native Meta Quest 3S app ([`teleop/`](teleop/)): the neck follows your head and the head camera streams 1080p at about 24 fps, re-encoded on the Jetson's JPEG hardware. The wheels drove from the headset for the first time on 9 December; the arms, recording and the menus are tested in the simulator, not yet on the robot.
 - **Has a twin.** A [browser simulator](https://rightsum.github.io/gerdoo/) of the whole robot, with physics, used to check reach, clearances and tipping before printing.
-- **Keeps a lab notebook.** 73 logged write-ups of problems, wrong turns, root causes and fixes in [`docs/logs/`](docs/logs/), now one per working day
+- **Keeps a lab notebook.** 75 logged write-ups of problems, wrong turns, root causes and fixes in [`docs/logs/`](docs/logs/), now one per working day
 
 Everything below is working documentation, written for me and for the agents helping me build this as much as for you.
 

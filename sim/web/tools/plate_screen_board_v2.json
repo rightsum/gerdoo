@@ -1,0 +1,31 @@
+{
+ "name": "gerdoo screen-board v2 (HDMI board bracket) + Brio cable cover",
+ "process": {
+  "name": "Gerdoo screen-board v2 0.16 HQ - PLA, shelf top down, no supports, 5 walls, 40% infill",
+  "enable_support": "0",
+  "wall_loops": "5",
+  "sparse_infill_density": "40%",
+  "brim_type": "outer_only",
+  "brim_width": "3"
+ },
+ "objects": [
+  {
+   "name": "screen-board v2 (shelf top down)",
+   "stl": "<export dir>/screen_board_v2.stl",
+   "map": "x,z,-y",
+   "at": [
+    105,
+    128
+   ]
+  },
+  {
+   "name": "Brio cable cover v2 (flat)",
+   "stl": "<export dir>/brio_cable_cover_v2.stl",
+   "map": "y,z,x",
+   "at": [
+    185,
+    128
+   ]
+  }
+ ]
+}

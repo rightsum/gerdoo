@@ -365,12 +365,15 @@ const float WHEEL_RADIUS_MM = 33.15f, TRACK_MM = 291.3f;   // the URDF's wheels
 const float DRIVE_MAX_DUTY = 0.40f;
 const int16_t DRIVE_V_MAX = 300, DRIVE_W_MAX = 1000;       // mm/s, mrad/s
 const int16_t DRIVE_V_STEP = 5, DRIVE_W_STEP = 20;         // per 10 ms: 0.5 m/s^2, 2 rad/s^2
-const int8_t WHEEL_DIR[2] = {1, 1};                        // check on blocks: forward must turn both wheels forward
+// Forward per wheel, measured on the robot (log 075). The two signs differ per wheel, so they are separate: one
+// sign for both would leave a motor pushing against its own encoder (the drive loop then runs to its duty cap).
+const int8_t ENC_DIR[2] = {-1, 1};                         // turned forward by hand: left counts down, right up
+const int8_t MOTOR_DIR[2] = {1, -1};                       // + duty: left forward, right backward (MOTOR L/R test)
 const int DRIVE_EEPROM = 200;                              // magic 0xD5, u32 counts per wheel turn, checksum
 
 uint32_t driveCountsPerRev = 0;
 const DriveConfig RT_DRIVE_CFG = {WHEEL_RADIUS_MM, TRACK_MM, DRIVE_MAX_DUTY, DRIVE_V_MAX, DRIVE_W_MAX,
-                                  DRIVE_V_STEP, DRIVE_W_STEP, {WHEEL_DIR[0], WHEEL_DIR[1]}};
+                                  DRIVE_V_STEP, DRIVE_W_STEP, {ENC_DIR[0], ENC_DIR[1]}};
 DriveLoop rtDrive;
 uint8_t rtDriveFlags = 0, rtDriveFlags2 = 0;
 uint16_t rtSonarCm[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
@@ -460,7 +463,7 @@ void rtDriveTick(bool holding) {
   }
   for (int k = 0; k < 2; k++) {
     Drive &d = drives[k];
-    d.duty = (int)(WHEEL_DIR[k] * rtDrive.duty[k] * 4095.0f);
+    d.duty = (int)(MOTOR_DIR[k] * rtDrive.duty[k] * 4095.0f);
     digitalWrite(d.en, HIGH);
     driveApply(d);
   }
