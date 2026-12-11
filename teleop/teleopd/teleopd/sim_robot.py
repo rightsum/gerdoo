@@ -7,15 +7,16 @@ from pathlib import Path
 import numpy as np
 
 from .backend import RobotState, Targets
+from .config import GripConfig
 from .kinematics import FOLD_L, FOLD_R, Rig
 from .modes import Battery
 
 ROOM_PATH = Path(__file__).resolve().parents[2] / "sim_room.json"
 SONARS = {"FL": (0.12, 0.09, 0.0), "FR": (0.12, -0.09, 0.0), "BL": (-0.12, 0.09, np.pi), "BR": (-0.12, -0.09, np.pi)}
-SONAR_HEIGHT, SONAR_MAX, STOP_M = 0.08, 4.3, 0.15
+SONAR_HEIGHT, SONAR_MAX, STOP_M, STOP_S = 0.08, 4.3, 0.15, 0.30   # stop: 15 cm + 0.3 s of travel
 LIDAR_MAX = 12.0
 FOOTPRINT = 0.13
-GRIP_OPEN = 1.7
+GRIP_OPEN = GripConfig().open
 
 
 class SimWorld:
@@ -139,8 +140,9 @@ class SimRobot:
             if self.torque[side]:
                 if self.q_goal[side] is not None:
                     self.q[side] = _toward(self.q[side], self.q_goal[side], step)
+                gstep = step if t.grip_speed is None else t.grip_speed * dt
                 self.grip[side] = float(_toward(np.array(self.grip[side]), np.array(t.grip.get(side, self.grip[side])),
-                                                step))
+                                                gstep))
         if t.neck is not None:
             self.neck_goal = np.asarray(t.neck, dtype=float)
         if self.neck_goal is not None:
@@ -148,7 +150,7 @@ class SimRobot:
         v, w = t.drive
         sonar = self.world.sonar(self.pose)
         ahead = [sonar[n] for n in (("FL", "FR") if v > 0 else ("BL", "BR"))] if v else []
-        if any(d is not None and d <= STOP_M for d in ahead):
+        if any(d is not None and d <= STOP_M + abs(v) * STOP_S for d in ahead):
             v = 0.0
         x, y, yaw = self.pose
         new = (x + v * np.cos(yaw) * dt, y + v * np.sin(yaw) * dt, yaw + w * dt)

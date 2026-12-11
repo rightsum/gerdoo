@@ -223,3 +223,13 @@ def test_a_late_tick_is_not_a_robot_link_loss():
     clock.t += 0.15
     robot.state()
     assert robot.link_ok
+
+
+def test_arm_limits_are_the_calibrated_ranges_in_radians():
+    from teleopd.calibration import STEPS_PER_RAD
+    cal = [JointCal(i, f"R_j{i}", 2048, 1 if i != 2 else -1, 1200, 2900) for i in range(1, 8)]
+    robot = RealRobot(FakeTeensy(), Calibration(cal + NECK_CAL), arms=("R",))
+    lo, hi = robot.arm_limits("R")
+    assert lo[0] == pytest.approx((1200 - 2048) / STEPS_PER_RAD) and hi[0] == pytest.approx((2900 - 2048) / STEPS_PER_RAD)
+    assert lo[1] == pytest.approx(-(2900 - 2048) / STEPS_PER_RAD) and hi[1] == pytest.approx(-(1200 - 2048) / STEPS_PER_RAD)
+    assert robot.arm_limits("L") is None   # not calibrated: the URDF's limits stand

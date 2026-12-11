@@ -95,3 +95,27 @@ def test_teensy_reboot_does_not_move_the_pose():
     fake.reboot()
     run(clock, fake, robot, targets(), 0.3)
     assert robot.state().base_pose[0] == pytest.approx(before[0], abs=0.01)
+
+
+def test_fake_caps_are_the_firmware_caps():
+    clock, fake, robot = rig()
+    run(clock, fake, robot, targets(v=0.6), 1.5)
+    assert fake.wheel_v == 450
+    run(clock, fake, robot, targets(w=2.0), 1.0)
+    assert fake.wheel_w == 1600
+
+
+def test_fake_stop_distance_grows_with_speed():
+    """15 cm + 0.3 s of travel: 18 cm at 100 mm/s, 20 cm at ~167 mm/s (the firmware's stop_rule)."""
+    clock, fake, robot = rig()
+    fake.sonar = [20, 0xFFFF, 0xFFFF, 0xFFFF]
+    run(clock, fake, robot, targets(v=0.1), 0.4)
+    assert fake.wheel_v == 100 and not fake.flags & TP.SF_STOP_FRONT
+    top, stopped = 0.0, False
+    for _ in range(60):
+        run(clock, fake, robot, targets(v=0.45), 0.01)
+        top = max(top, fake.wheel_v)
+        stopped |= bool(fake.flags & TP.SF_STOP_FRONT)
+    assert 160 <= top < 170 and stopped
+    run(clock, fake, robot, targets(v=-0.45), 1.2)     # reversing: the back pair is clear
+    assert fake.wheel_v == -450

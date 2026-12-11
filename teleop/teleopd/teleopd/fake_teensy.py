@@ -120,7 +120,8 @@ class FakeTeensy:
         return self.pos[sid] + max(-MAX_STEP, min(MAX_STEP, g - self.pos[sid]))
 
     def _drive(self, t, holding) -> int:
-        """The firmware's wheels: ramp, the 15 cm stop, diff drive; stop at once when not allowed."""
+        """The firmware's wheels: caps 450 mm/s and 1600 mrad/s, ramp, the stop at 15 cm + 0.3 s of travel, diff
+        drive; stop at once when not allowed."""
         if self.enc != self._enc_written:   # encoders were reset from outside (ENC ZERO, a reboot)
             self._enc_f = [float(e) for e in self.enc]
             self._enc_written = list(self.enc)
@@ -128,11 +129,11 @@ class FakeTeensy:
             self.wheel_v = self.wheel_w = 0.0
             return 0
         step = lambda cur, tgt, m: cur + max(-m, min(m, tgt - cur))  # noqa: E731
-        self.wheel_v = step(self.wheel_v, max(-300, min(300, t.drive_v)), 5)
-        self.wheel_w = step(self.wheel_w, max(-1000, min(1000, t.drive_w)), 20)
+        self.wheel_v = step(self.wheel_v, max(-450, min(450, t.drive_v)), 5)
+        self.wheel_w = step(self.wheel_w, max(-1600, min(1600, t.drive_w)), 20)
         flags, v = 0, self.wheel_v
         pair = (0, 1) if v > 0 else (2, 3)
-        if v != 0 and any(self.sonar[k] != 0xFFFF and self.sonar[k] <= 15 for k in pair):
+        if v != 0 and any(self.sonar[k] != 0xFFFF and 100 * self.sonar[k] <= 1500 + 3 * abs(v) for k in pair):
             flags = TP.SF_STOP_FRONT if v > 0 else TP.SF_STOP_BACK
             v = self.wheel_v = 0.0
         d = self.wheel_w / 1000.0 * 291.3 / 2

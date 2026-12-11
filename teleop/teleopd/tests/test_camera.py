@@ -229,3 +229,14 @@ def test_serve_defaults_to_1080p_reencoded_at_75():
     finally:
         M._serve_robot = real
     assert seen == [((1920, 1080), 75), ((1280, 720), 0)]
+
+
+def test_wrist_camera_ports_match_robot_face():
+    # both programs open the wrist cameras by USB port; the ports were found swapped on 2026-12-10 (log 078) and only
+    # robot-face's copy was fixed, so the headset still showed the left view as the right (log 079)
+    import re
+    from pathlib import Path
+    from teleopd.camera import ARM_LEFT_DEVICE, ARM_RIGHT_DEVICE
+    src = (Path(__file__).resolve().parents[3] / "robot-face" / "camera.py").read_text()
+    face = dict(re.findall(r'"ROBOT_ARM_CAMERA_(LEFT|RIGHT)",\s*"([^"]+)"', src))
+    assert face == {"LEFT": ARM_LEFT_DEVICE, "RIGHT": ARM_RIGHT_DEVICE}

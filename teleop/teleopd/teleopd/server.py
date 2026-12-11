@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+from concurrent.futures import BrokenExecutor
 import json
+import time
 from collections import deque
 from dataclasses import dataclass
 
@@ -17,24 +19,29 @@ from . import protocol as P
 from .assist import AssistSetting, drive_assist
 from .backend import RobotBackend, Targets
 from .config import DriveConfig, EngageConfig, GripConfig, NeckConfig, Timing, Workspace
+from .gears import GearShift
 from .frames import Pose, mat_to_quat
 from .ik import ArmIK
-from .kinematics import FOLD_L, FOLD_R, Rig
+from .arm_log import ArmLog
+from .drive_log import DriveLog
+from .arm_path import ArmPlanner, Ends, PlanConfig, plan_in_worker, planner_process, urdf_limits
+from .kinematics import FOLD_L, FOLD_R, READY_L, READY_R, Rig
 from .latency import Percentiles
 from .recording import RecState
-from .mapping import ArmMapper, OperatorFrame, head_to_neck, squeeze_to_grip, sticks_to_drive
+from .collision import CollisionGuard, CollisionModel
+from .mapping import ArmMapper, OperatorFrame, TriggerGrip, head_to_neck, sticks_to_drive
 from .modes import ArmCmd, Inputs, Mode, ModeMachine, NeckCmd
 from .test_video import DelayLine, TestPatternCamera
 from .video_send import VideoSender, split_video
 
 SIDES = ("L", "R")
-DEFAULT_SETTINGS = {1: 1.0, 2: 90.0, 3: 0.40, 4: 0.60, 5: 2.0, 6: 0.30, 7: 0.0}
+DEFAULT_SETTINGS = {1: 1.0, 2: 90.0, 3: 0.40, 4: 0.60, 5: 2.0, 7: 0.0}   # 6 (max drive speed) is the gear now
 WRIST_NAMES = {1: "left_wrist", 2: "right_wrist"}
 NOTE_REC = 40
 NOTE_DRIVE = 41
+NOTE_ARM = 42
+GUARDED = (ArmCmd.FOLLOW, ArmCmd.GOTO_READY, ArmCmd.GOTO_FOLD)   # commands that move an arm: checked for collisions
 DEFAULT_TASK = "Gerdoo teleoperation"
-READY_POS = {"L": np.array([0.32, 0.20, 0.12]), "R": np.array([0.32, -0.20, 0.12])}
-READY_DIR = np.array([1.0, 0.0, -0.9]) / np.linalg.norm([1.0, 0.0, -0.9])
 NOTE_SHOW_S = 0.5
 # Rings sit this much further forward and lower than the grippers do relative to the robot's camera (18 cm ahead),
 # so the operator's hands start at chest height instead of the chin. The arm mapping is relative, so this only
@@ -54,7 +61,57 @@ class ServerConfig:
     move_speed: float = 0.8   # rad/s while unfolding / folding
     neck_speed: float = 4.7   # rad/s (STS3215: 60 deg in 0.222 s)
     max_joint_speed_cap_dps: float | None = None
+    collision_guard: bool = True   # keep every arm part off the body, the head and the other arm (collision.py)
+    drive_log_dir: str | None = None   # the real robot: ~/gerdoo-data/drive, commanded vs measured while driving
+    arm_log_dir: str | None = None     # the real robot: ~/gerdoo-data/arms, hand vs gripper while an arm follows
+    unfold_give_up_s: float = 20.0   # an unfold that has not moved for this long ends where it is (held: MATCHING)
+    fold_retry_s: float = 5.0        # a fold with no way back plans again this often (the other arm may have moved)
+    fold_give_up_s: float = 60.0     # and after this long stuck it lets go: nobody may be there to help it
     local_port: int = 47121   # 127.0.0.1 only: robot-face's hold-to-stop / resume (GDX1)  # the real robot's first sessions: 45 deg/s whatever the menu says
+
+
+SIDE_WORD = {"L": "left", "R": "right"}
+
+
+@dataclass
+class _Route:
+    """One arm's unfold or fold: its goal, its plan (and the floors the guard follows it with), and how it is going."""
+    key: object
+    goal: np.ndarray
+    hold: np.ndarray            # where the arm waits while a plan is made, or when there is none
+    path: list | None = None
+    i: int = 1                  # the waypoint being commanded
+    ends: Ends | None = None
+    job: object = None
+    pool: object = None         # the worker pool the job went to
+    failed: bool = False
+    failed_at: float = -1e9
+    replans: int = 0
+    tries: int = 0
+    gave_up: bool = False
+
+
+class _Done:
+    """A plan made inline, shaped like a Future."""
+
+    def __init__(self, fn, *args):
+        self._result, self._error = None, None
+        try:
+            self._result = fn(*args)
+        except Exception as e:
+            self._error = e
+
+    def done(self) -> bool:
+        return True
+
+    def result(self):
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+def _raise(e: Exception):
+    raise e
 
 
 class TeleopCore:
@@ -103,16 +160,34 @@ class TeleopCore:
         self.frame = OperatorFrame()
         self.mappers = {s: ArmMapper(Workspace()) for s in SIDES}
         self.iks = {s: ArmIK(rig.arm(s)) for s in SIDES}
-        fold = {"L": FOLD_L, "R": FOLD_R}
-        self.fold_q = fold
-        self.ready_q = {s: self.iks[s].solve(READY_POS[s], READY_DIR, None, fold[s], max_iter=300).q for s in SIDES}
+        self.fold_q = {"L": FOLD_L, "R": FOLD_R}
+        self.ready_q = {"L": READY_L.copy(), "R": READY_R.copy()}
         self.head_rest = rig.head_rest()
         self.q_ik = {s: None for s in SIDES}
+        self.q_cmd = {s: None for s in SIDES}   # FOLLOW: the joints last sent, stepped toward the IK at one rate
         self.hold_q = {s: None for s in SIDES}
         self.hold_known = {s: False for s in SIDES}
         self.last_target: dict[str, Pose | None] = {s: None for s in SIDES}
         self.clamped = {s: False for s in SIDES}
+        self.guard = CollisionGuard(CollisionModel.load(rig)) if cfg.collision_guard else None
+        self.safe_q: dict[str, np.ndarray | None] = {s: None for s in SIDES}   # the last checked command
+        self.guard_blocked = {s: False for s in SIDES}
+        self.guard_stops, self._guard_note_at = 0, -1e9
+        # unfold and fold follow a planned way around the body (arm_path.py); the guard still checks every step
+        limits = urdf_limits(rig)
+        for s_ in SIDES:
+            got = getattr(backend, "arm_limits", lambda _s: None)(s_)
+            if got is not None:   # the calibrated range: the robot clamps anything past it
+                limits[s_] = (np.maximum(limits[s_][0], got[0]), np.minimum(limits[s_][1], got[1]))
+        self.planner = ArmPlanner(self.guard.model, limits) if self.guard is not None else None
+        self.plan_pool = None   # inline (tests, deterministic); TeleopServer plans in a worker process
+        self.route: dict[str, _Route | None] = {s_: None for s_ in SIDES}
+        self._still = {s_: (None, 0.0) for s_ in SIDES}   # (pose, since): where each arm last moved off
         self.grip_target = {s: self.grip_cfg.open for s in SIDES}
+        self.drive_log = DriveLog(cfg.drive_log_dir) if cfg.drive_log_dir else None
+        self.arm_log = ArmLog(cfg.arm_log_dir) if cfg.arm_log_dir else None
+        self.trigger_grip = {s: TriggerGrip(self.grip_cfg) for s in SIDES}
+        self.grip_force = self.grip_cfg.force_cap
         self.settings = dict(DEFAULT_SETTINGS)
         self.settings_rev = 0
         self.ctrl: P.ControlPacket | None = None
@@ -127,6 +202,7 @@ class TeleopCore:
         self.neck_target = (0.0, 0.0)
         self.neck_latched = False   # a held neck keeps the pose it had when the hold began (never chases its own sag)
         self.drive_cmd = (0.0, 0.0)
+        self.gears = GearShift()   # right squeeze click: 1 -> 2 -> 3 -> 1; gear 1 at every new session
         self.prev_mode = Mode.LIMP
         self.tick_n = 0
         self.state_seq = 0
@@ -163,6 +239,11 @@ class TeleopCore:
         return "latency: " + " · ".join(parts)
 
     def close(self) -> None:
+        self._stop_planner()
+        if self.drive_log is not None:
+            self.drive_log.close()
+        if self.arm_log is not None:
+            self.arm_log.close()
         if self._csv is not None:
             self._csv.close()
             self._csv = None
@@ -219,11 +300,14 @@ class TeleopCore:
                 m.engaged = False
             self.prev_buttons = c.buttons
             self.pending_edges = 0
+            self.gears.reset()
             if c.flags & P.F_HEAD:
                 self.frame.recenter(c.head_pos, c.head_quat)  # the HUD and rings start in front of the operator
         else:
             self.pending_edges |= c.buttons & ~self.prev_buttons
             self.prev_buttons = c.buttons
+        if self.gears.update(c.r_squeeze):
+            print(f"teleopd: gear {self.gears.gear} (squeeze)", flush=True)
         if self.ctrl is not None:
             self.ctrl_gap.add((now - self.t_ctrl) * 1000.0)
         self.ctrl, self.t_ctrl = c, now
@@ -269,6 +353,176 @@ class TeleopCore:
         vals = [lidar[i] for i in idx if lidar[i] > 0]
         return min(vals) / 1000.0 if vals else None
 
+    MAX_REPLANS = 2
+    SETTLE_S = 0.5   # an arm that has moved less than 0.01 rad for this long has stopped
+
+    def plan_in_background(self) -> None:
+        """Plan in a worker process, so a plan that takes seconds never holds up the 100 Hz tick."""
+        if self.planner is not None:
+            self.plan_pool = planner_process(self.rig, self.planner)
+
+    def _stop_planner(self) -> None:
+        pool, self.plan_pool = self.plan_pool, None
+        if pool is None:
+            return
+        procs = list((getattr(pool, "_processes", None) or {}).values())
+        pool.shutdown(wait=False, cancel_futures=True)
+        for proc in procs:   # a plan still running is not worth waiting for
+            proc.terminate()
+
+    def _restart_planner(self) -> None:
+        self._stop_planner()
+        self.plan_in_background()
+
+    def _track_still(self, rs, now: float) -> None:
+        for s in SIDES:
+            ref, _ = self._still[s]
+            if ref is None or np.max(np.abs(rs.arm_q[s] - ref)) > 0.01:
+                self._still[s] = (rs.arm_q[s].copy(), now)
+
+    def _still_for(self, s: str, now: float) -> float:
+        return now - self._still[s][1]
+
+    def _arm_note(self, text: str) -> None:
+        self.note_counter += 1
+        self.notes.append(((NOTE_ARM << 8) | (self.note_counter & 0xFF), text))
+        print(f"teleopd: {text}", flush=True)
+
+    def _arrived(self, s: str, goal, rs, now: float) -> bool:
+        """Is this arm done unfolding (or folding)? At the goal; or still for a moment on the last stretch, close to
+        it (servo sag, or the guard holding it there). An unfold also ends, held where it is, when it has no way on
+        (no plan, the replans spent, or stuck): matching takes it from there. A fold held anywhere else keeps
+        holding, and plans again, until `fold_give_up_s`: then it lets go, rather than hold hot servos for ever."""
+        q = rs.arm_q[s]
+        if np.max(np.abs(q - goal)) < 0.02:
+            return True
+        if self.planner is None:   # no guard, no plan: as before
+            return bool(self.guard_blocked[s] and self.safe_q[s] is not None
+                        and np.max(np.abs(q - self.safe_q[s])) < 0.02)
+        key = ArmCmd.GOTO_READY if self.machine.mode == Mode.UNFOLDING else ArmCmd.GOTO_FOLD
+        r = self.route[s]
+        if r is None or r.key != key:
+            return False
+        still = self._still_for(s, now)
+        last = r.path is not None and r.i == len(r.path) - 1
+        if last and still >= self.SETTLE_S and np.max(np.abs(q - goal)) <= PlanConfig().accept:
+            return True
+        if key == ArmCmd.GOTO_READY:
+            held = self.guard_blocked[s] and still >= self.SETTLE_S
+            if r.failed or (held and r.replans >= self.MAX_REPLANS) or still >= self.cfg.unfold_give_up_s:
+                if not r.gave_up:
+                    r.gave_up = True
+                    if not r.failed:
+                        self._arm_note(f"Unfold stopped short: the {SIDE_WORD[s]} arm holds where it is")
+                return True
+            return False
+        if still >= self.cfg.fold_give_up_s:
+            if not r.gave_up:
+                r.gave_up = True
+                self._arm_note(f"Fold stuck for {self.cfg.fold_give_up_s:.0f} s: letting the {SIDE_WORD[s]} arm go")
+            return True
+        return False
+
+    def _route_target(self, s: str, key, goal, rs, entering: bool, now: float) -> np.ndarray:
+        """Where an unfolding or folding arm is sent this tick: the next waypoint of its planned way to the goal,
+        or where it is while the plan is being made (or when there is none)."""
+        if self.planner is None:
+            return goal
+        q = rs.arm_q[s]
+        other = "L" if s == "R" else "R"
+        r = self.route[s]
+        if entering or r is None or r.key != key:
+            self._drop_route(s)
+            r = self.route[s] = _Route(key, np.array(goal, dtype=float), q.copy())
+            self.safe_q[s], self.guard_blocked[s] = None, False   # no guard stop left over from the last mode
+            self._still[s] = (q.copy(), now)   # its "still for" clocks start with the move (log 079: a fold after
+                                               # a long hold went limp at once; an unfold after a long rest gave up)
+        settled = self._still_for(s, now) >= self.SETTLE_S
+        near_goal = np.max(np.abs(q - r.goal)) <= PlanConfig().accept
+        if r.path is not None and self.guard_blocked[s] and settled and not near_goal and r.replans < self.MAX_REPLANS:
+            r.path, r.ends, r.hold = None, None, q.copy()   # stopped on the way: plan again from here
+            r.replans += 1
+        if r.failed and key == ArmCmd.GOTO_FOLD and now - r.failed_at >= self.cfg.fold_retry_s:
+            r.failed, r.hold = False, q.copy()   # a fold tries again: the other arm or the neck may have moved
+        if r.path is None and not r.failed:
+            if r.job is None:
+                args = (s, q.copy(), r.goal, [rs.arm_q[other].copy()], tuple(float(v) for v in rs.neck),
+                        r.tries,   # each plan of a move draws differently
+                        key == ArmCmd.GOTO_FOLD)   # the rest: the real arm lies there, every pair may close up
+                r.ends = Ends.of(self.guard.model, s, args[1], args[2], args[3], args[4],
+                                 rest=args[6])   # the plan's own floors
+                r.tries += 1
+                r.pool = self.plan_pool
+                try:
+                    r.job = (self.plan_pool.submit(plan_in_worker, *args) if self.plan_pool is not None
+                             else _Done(self.planner.plan, *args))
+                except Exception as e:   # the worker died (BrokenProcessPool): this plan fails, the next gets a new one
+                    r.job = _Done(_raise, e)
+            if r.job.done():
+                job, r.job = r.job, None
+                try:
+                    path = job.result()
+                except Exception as e:   # a planner bug or a dead worker must not take the tick down: hold, say so
+                    print(f"teleopd: arm plan failed: {e!r}", flush=True)
+                    path = None
+                    if isinstance(e, BrokenExecutor) and r.pool is not None and r.pool is self.plan_pool:
+                        self._restart_planner()
+                where = "READY" if key == ArmCmd.GOTO_READY else "the rest"
+                if path is None:
+                    r.failed, r.failed_at, r.ends = True, now, None
+                    self._arm_note(f"No clear way to {where} for the {SIDE_WORD[s]} arm")
+                else:
+                    r.path, r.i = path, 1
+                    print(f"teleopd: {s} arm to {where}: {len(path)} waypoints", flush=True)
+        if r.path is None:
+            return r.hold
+        while r.i < len(r.path) - 1:   # on to the next waypoint once at this one, or stopped close to it (sag)
+            d = np.max(np.abs(q - r.path[r.i]))
+            if d < PlanConfig().near or (settled and d < PlanConfig().accept):
+                r.i += 1
+            else:
+                break
+        return r.path[r.i]
+
+    def _drop_route(self, s: str) -> None:
+        r = self.route[s]
+        if (r is not None and r.job is not None and not r.job.done() and r.pool is not None
+                and r.pool is self.plan_pool):
+            # one worker, first in first out, and a queued job cannot be cancelled: a plan nobody wants would hold
+            # up the next for seconds. A fresh worker starts in about a second.
+            self._restart_planner()
+        self.route[s] = None
+
+    def _guard_arms(self, o, rs, arm_q: dict, now: float) -> None:
+        """Every moving arm command goes through the collision guard. Each arm is checked on alternate ticks (50 Hz,
+        a check costs 3-5 ms on the Jetson); in between it keeps its last checked command."""
+        if self.guard is None:
+            return
+        for s in SIDES:
+            if arm_q[s] is None or o.arm not in GUARDED or not rs.known.get(s, True):
+                self.safe_q[s], self.guard_blocked[s] = None, False
+                continue
+            if self.safe_q[s] is None or self.tick_n % 2 == (0 if s == "L" else 1):
+                other = "L" if s == "R" else "R"
+                others = [rs.arm_q[other]] + ([arm_q[other]] if arm_q[other] is not None else [])
+                r_ = self.route[s]
+                floor = (r_.ends.floors if r_ is not None and r_.key == o.arm and r_.ends is not None
+                         else None)   # a planned move: its own floors near its ends, the margins elsewhere
+                r = self.guard.limit(s, rs.arm_q[s], arm_q[s], others, rs.neck, floor=floor)
+                self.safe_q[s] = r.q
+                if r.blocked and not self.guard_blocked[s]:
+                    self.guard_stops += 1
+                    if now - self._guard_note_at >= 2.0:
+                        self._guard_note_at = now
+                        text = f"Arm stopped: {r.pair} {r.clearance * 100:.1f} cm"
+                        self.note_counter += 1
+                        self.notes.append(((NOTE_ARM << 8) | (self.note_counter & 0xFF), text))
+                        print(f"teleopd: {text}", flush=True)
+                self.guard_blocked[s] = r.blocked
+            arm_q[s] = self.safe_q[s]
+            if self.guard_blocked[s]:
+                self.clamped[s] = True
+
     # ---------- the 100 Hz tick ----------
     def tick(self, now: float) -> list[tuple[bytes, tuple]]:
         cfg, dt = self.cfg, self.cfg.tick_s
@@ -297,8 +551,10 @@ class TeleopCore:
         hands_matched = c is not None and all(match[s] for s in cfg.arms)
         hands_still = all(self.ctrl_speed[s] < self.engage_cfg.still_speed for s in cfg.arms)
         goal = {Mode.UNFOLDING: self.ready_q, Mode.FOLDING: self.fold_q}.get(self.machine.mode)
-        at_target = goal is not None and all(np.max(np.abs(rs.arm_q[s] - goal[s])) < 0.02 for s in cfg.arms)
-        sticks = c is None or max(abs(c.l_stick[0]), abs(c.l_stick[1]), abs(c.r_stick[0]), abs(c.r_stick[1])) < 0.12
+        self._track_still(rs, now)
+        at_target = goal is not None and all(self._arrived(s, goal[s], rs, now) for s in cfg.arms)
+        sticks = c is None or max(abs(c.l_stick[0]), abs(c.l_stick[1]),
+                                  abs(c.r_stick[0]), abs(c.r_stick[1])) < DriveConfig().deadzone
         o = self.machine.step(Inputs(
             t=now, link_ok=link_ok, focused=focused, tracked_L=tracked["L"], tracked_R=tracked["R"],
             x=bool(edges & P.B_X), a=bool(edges & P.B_A), l_click=bool(edges & P.B_LCLICK),
@@ -323,6 +579,8 @@ class TeleopCore:
         speed = min(np.radians(self.settings[2]), cap)
         move_speed = min(cfg.move_speed, cap)
         joint_speed = speed
+        forces = {}   # per side, from the trigger grip; the servos take one gripper torque limit
+        followed = {}   # per side that follows: (hand, goal) in the robot frame, for the arm log
         for s in SIDES:
             arm_q[s], torque[s] = None, False
             if s not in cfg.arms:
@@ -332,9 +590,11 @@ class TeleopCore:
             if o.arm == ArmCmd.LIMP:
                 self.q_ik[s] = None
             elif o.arm == ArmCmd.GOTO_READY:
-                torque[s], arm_q[s], joint_speed = True, self.ready_q[s], move_speed
+                torque[s], joint_speed = True, move_speed
+                arm_q[s] = self._route_target(s, o.arm, self.ready_q[s], rs, entering, now)
             elif o.arm == ArmCmd.GOTO_FOLD:
-                torque[s], arm_q[s], joint_speed = True, self.fold_q[s], move_speed
+                torque[s], joint_speed = True, move_speed
+                arm_q[s] = self._route_target(s, o.arm, self.fold_q[s], rs, entering, now)
             elif o.arm == ArmCmd.HOLD:
                 if self.hold_q[s] is None or entering or not self.hold_known[s]:
                     self.hold_q[s] = rs.arm_q[s].copy()   # re-captured until every joint has really been read
@@ -347,19 +607,44 @@ class TeleopCore:
                     g = grips[s]
                     m.engage(p, q, Pose(g.tcp, g.R), self.settings[1], self.frame.yaw)
                     self.q_ik[s] = rs.arm_q[s].copy()
+                    self.q_cmd[s] = rs.arm_q[s].copy()
                 elif m.scale != self.settings[1] and self.last_target[s] is not None:
                     m.set_scale(self.settings[1], p, q, self.last_target[s])
                 tgt, self.clamped[s] = m.target(p, q)
+                followed[s] = (m._aligned(p, q).p, tgt.p)
                 self.last_target[s] = tgt
                 res = self.iks[s].solve(tgt.p, tgt.R[:, 0], tgt.R[:, 2], self.q_ik[s])
                 self.q_ik[s] = res.q
-                squeeze = c.l_squeeze if s == "L" else c.r_squeeze
-                self.grip_target[s] = squeeze_to_grip(squeeze, self.grip_cfg)
-                torque[s], arm_q[s] = True, res.q
+                trig = c.l_trigger if s == "L" else (None if c.flags & P.F_POINTING else c.r_trigger)
+                self.grip_target[s], forces[s] = self.trigger_grip[s].step(trig, dt, self.settings[3])
                 joint_speed = max(0.15, o.gain) * speed
+                # every servo runs to its own target at the one servo speed, so a target further than a tick away
+                # sends each joint off at full speed its own way and the gripper leaves the hand's line (log 079).
+                # Step the whole joint vector toward the IK at one scale instead: the servos stay within a tick
+                dq = res.q - self.q_cmd[s]
+                big = float(np.max(np.abs(dq)))
+                step = joint_speed * dt
+                torque[s], arm_q[s] = True, self.q_cmd[s] + (dq if big <= step else dq * (step / big))
             if o.arm != ArmCmd.FOLLOW:
                 self.mappers[s].engaged = False
                 self.clamped[s] = False
+            if o.arm not in (ArmCmd.GOTO_READY, ArmCmd.GOTO_FOLD) and self.route[s] is not None:
+                self._drop_route(s)   # the next unfold or fold plans afresh
+        self._guard_arms(o, rs, arm_q, now)
+        for s in followed:
+            self.q_cmd[s] = np.array(arm_q[s], dtype=float)   # after the guard: what the servos were really sent
+        if self.arm_log is not None and followed:
+            try:
+                for s, (hand, goal) in followed.items():
+                    self.arm_log.row(time.time(), s, o.mode.name, self.mappers[s].yaw, hand, goal,
+                                     self.rig.arm(s).fk(arm_q[s]).tcp, grips[s].tcp, self.guard_blocked[s],
+                                     arm_q[s], rs.arm_q[s])
+            except OSError:
+                self.arm_log = None   # a full or missing disk must never stop the control loop
+        if forces:
+            self.grip_force = max(forces.values())   # a moving jaw gets the full force, even if the other holds
+        else:
+            self.grip_force = self.settings[3]
         self.prev_mode = o.mode
 
         # neck
@@ -376,14 +661,18 @@ class TeleopCore:
             self.neck_latched = rs.known.get("N", True)   # latch only a pose the neck really reported
 
         # drive
+        for n, bit in ((1, P.B_GEAR1), (2, P.B_GEAR2), (3, P.B_GEAR3)):
+            if edges & bit and self.gears.set(n):
+                print(f"teleopd: gear {n} (menu)", flush=True)
+        gear = self.gears.limits()
         if o.drive_allowed and c is not None and robot_ok:
             self.drive_cmd = sticks_to_drive(c.r_stick[1], c.l_stick[0], self.drive_cmd, dt,
-                                             DriveConfig(max_v=self.settings[6]))
+                                             DriveConfig(max_v=gear.max_v, max_w=gear.max_w))
         else:
             self.drive_cmd = (0.0, 0.0)
         assist = drive_assist(self.drive_cmd[0], self.drive_cmd[1], rs.sonar_m,
                               self._lidar_sector(rs.lidar_mm, -30, 30), self._lidar_sector(rs.lidar_mm, 150, 210),
-                              AssistSetting(int(round(self.settings[5]))), self.settings[6])
+                              AssistSetting(int(round(self.settings[5]))), gear.max_v)
         if c is not None and max(abs(c.r_stick[1]), abs(c.l_stick[0])) >= DriveConfig().deadzone \
                 and assist.v == 0.0 and assist.w == 0.0 and now - self._drive_note_at >= 3.0:
             self._drive_note_at = now   # a pushed stick that does not drive: say why (headset and log)
@@ -395,9 +684,15 @@ class TeleopCore:
 
         self.backend.apply(Targets(arm_q=arm_q, grip=dict(self.grip_target), torque=torque, neck=self.neck_target,
                                    drive=(assist.v, assist.w), max_joint_speed=joint_speed,
-                                   grip_force_cap=self.settings[3], strength=self.settings[4],
+                                   grip_force_cap=self.grip_force, strength=self.settings[4],
                                    neck_speed=cfg.neck_speed, rearm_arms=bool(edges & P.B_X),
-                                   rearm_neck=bool(edges & P.B_A)), dt)
+                                   rearm_neck=bool(edges & P.B_A),
+                                   grip_speed=max(self.grip_cfg.close_speed, self.grip_cfg.open_speed)), dt)
+        if self.drive_log is not None:
+            try:
+                self.drive_log.row(time.time(), assist.v, assist.w, *rs.drive)
+            except OSError:
+                self.drive_log = None   # a full or missing disk must never stop the control loop
         if self._csv is not None:
             self._csv.write(f"{now:.4f},{self.neck_target[0]:.5f},{rs.neck[0]:.5f}\n")
         if self.recorder is not None:
@@ -533,6 +828,7 @@ class TeleopCore:
         flags |= (P.S_X_BLOCKED if o.x_blocked else 0) | (0 if o.drive_allowed else P.S_DRIVE_BLOCKED)
         flags |= (P.S_CLAMPED_L if self.clamped["L"] else 0) | (P.S_CLAMPED_R if self.clamped["R"] else 0)
         flags |= P.S_STOPPED if self.stopped else 0
+        flags |= P.gear_flags(self.gears.gear)
         ring = {s: [*(grips[s].tcp - self.head_rest + RING_OFFSET), *mat_to_quat(grips[s].R)] for s in SIDES}
         sonar = [0xFFFF if rs.sonar_m.get(n) is None else min(0xFFFE, int(round(rs.sonar_m[n] * 100)))
                  for n in ("FL", "FR", "BL", "BR")]
@@ -588,6 +884,7 @@ class TeleopServer:
                                lidar=lidar, recorder=recorder, tasks=tasks, dataset=dataset, panel=panel,
                                pairing=pairing, screen=screen, latency_csv=latency_csv, stopped=stopped,
                                log_input=log_input)
+        self.core.plan_in_background()
         self.port: int | None = None
         self.local_port: int | None = None
 

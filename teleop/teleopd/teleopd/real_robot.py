@@ -22,12 +22,13 @@ from . import teensy_proto as TP
 from .backend import RobotState, Targets
 from .calibration import JOINT_FOR_ID, STEPS_PER_RAD, Calibration
 from .kinematics import FOLD_L, FOLD_R
+from .config import GripConfig
 from .latency import Percentiles
 from .modes import Battery
 
 GROUP = ["R"] * 8 + ["L"] * 8 + ["N"] * 2
 LINK_TIMEOUT = 0.1
-GRIP_OPEN = 1.7
+GRIP_OPEN = GripConfig().open
 
 
 class SerialTransport:
@@ -160,6 +161,15 @@ class RealRobot:
     def known(self, group: str) -> bool:
         return all(i in self.seen for i in range(18) if GROUP[i] == group)
 
+    def arm_limits(self, side: str) -> tuple[np.ndarray, np.ndarray] | None:
+        """The arm's calibrated joint ranges in radians (the robot clamps every command to them), or None."""
+        names = [f"{side}_j{k}" for k in range(1, 8)]
+        if not all(self.cal.has(n) for n in names):
+            return None
+        ends = np.array([[self.cal.to_rad(n, self.cal.joints[n].lo), self.cal.to_rad(n, self.cal.joints[n].hi)]
+                         for n in names])
+        return ends.min(axis=1), ends.max(axis=1)
+
     def _calibrated(self, group: str) -> bool:
         return all(self.cal.has(JOINT_FOR_ID[sid]) for i, sid in enumerate(TP.SERVO_IDS) if GROUP[i] == group)
 
@@ -213,7 +223,7 @@ class RealRobot:
 
         self.seq = (self.seq + 1) & 0xFFFF
         frame = TP.TargetsFrame(seq=self.seq, flags=flags, goals=[2048 if g is None else int(g) for g in self.goals],
-                                arm_speed=steps(t.max_joint_speed), grip_speed=steps(t.max_joint_speed),
+                                arm_speed=steps(t.max_joint_speed), grip_speed=steps(t.max_joint_speed if t.grip_speed is None else t.grip_speed),
                                 neck_speed=steps(t.neck_speed), arm_torque=int(t.strength * 1000),
                                 grip_torque=int(t.grip_force_cap * 1000), drive_v=int(t.drive[0] * 1000),
                                 drive_w=int(t.drive[1] * 1000))

@@ -164,8 +164,11 @@ def _serve_robot(a) -> int:
         print(f"teleopd: no STATE from the Teensy on {a.teensy} within {a.ready_timeout:g} s "
               "(realtime firmware flashed? the -if04 port? another teleopd or watch using it?)", file=sys.stderr)
         return 2
+    from .arm_log import DATA_DIR as ARM_LOG_DIR
+    from .drive_log import DATA_DIR as DRIVE_LOG_DIR
     cfg = ServerConfig(bind=a.bind, port=a.port, arms=arms or ("R",), video_delay_s=0.0,
-                       max_joint_speed_cap_dps=a.speed_cap)
+                       max_joint_speed_cap_dps=a.speed_cap, drive_log_dir=str(DRIVE_LOG_DIR),
+                       arm_log_dir=str(ARM_LOG_DIR))
     camera = None
     if a.video == "real":
         from .camera import V4L2MjpegSource, find_brio, release_from_panel
@@ -260,6 +263,180 @@ def _cal_arm(a) -> int:
     return 0
 
 
+def _cal_signs(a) -> int:
+    """Guided: fold the arm by hand, then move each joint the way it says; writes the arm's calibration."""
+    import json
+    import time
+    import urllib.request
+    from .arm_signs import excursion, fold_guess, gripper_sign, plus_hint
+    from .calibration import CAL_PATH, Calibration, arm_calibration
+    from .console import ArmState
+    from .kinematics import Rig
+    rig = Rig.load()
+    url = f"{a.api.rstrip('/')}/api/arm/{'right' if a.side == 'R' else 'left'}"
+
+    def read() -> ArmState:
+        with urllib.request.urlopen(url, timeout=3) as r:
+            d = json.loads(r.read())
+        return ArmState(a.side, bool(d["torque"]), d["pos"], d["min"], d["max"], d["mt"])
+
+    def wait_still(seconds: float, timeout: float) -> ArmState | None:
+        end, ref, since = time.monotonic() + timeout, None, time.monotonic()
+        while time.monotonic() < end:
+            st = read()
+            if ref is None or max(abs(p - q) for p, q in zip(st.pos, ref.pos)) > 8:
+                ref, since = st, time.monotonic()
+            elif time.monotonic() - since >= seconds:
+                return st
+            time.sleep(0.1)
+        return None
+
+    st = read()
+    if st.torque:
+        print("teleopd: the arm's torque is on; turn it off (limp) first", file=sys.stderr)
+        return 2
+    bad = [k + 1 for k in range(8) if (st.min[k], st.max[k]) == (0, 4095) or abs((st.min[k] + st.max[k]) / 2 - 2048) > 3]
+    if bad:
+        print(f"teleopd: joints {bad} have no centred range: run the panel's Calibrate on them first", file=sys.stderr)
+        return 2
+    print("1/3  Fold the arm by hand into its resting fold, then hold still...", flush=True)
+    folded = wait_still(2.0, a.timeout)
+    if folded is None:
+        print("teleopd: the arm never held still", file=sys.stderr)
+        return 2
+    guess = fold_guess(rig, a.side, folded.pos)
+    print("     got it.", flush=True)
+    moved: list[int] = []
+    for k in range(7):
+        print(f"2/3  Joint {k + 1} (from the shoulder): {plus_hint(rig, a.side, k)}, about 20 deg, then back to the "
+              "fold.", flush=True)
+        start, samples, end = read().pos[k], [], time.monotonic() + a.timeout
+        while time.monotonic() < end:
+            samples.append(read().pos[k])
+            if excursion(samples, start) and abs(samples[-1] - start) < 40:
+                break   # went and came back
+            time.sleep(0.1)
+        moved.append(excursion(samples, start))
+        print(f"     {'+' if moved[-1] > 0 else '-' if moved[-1] < 0 else 'nothing seen'}", flush=True)
+    if a.gripper:
+        is_open = a.gripper == "open"
+    else:
+        is_open = input("3/3  Is the gripper open or closed right now? [o/c] ").strip().lower().startswith("o")
+    now = read()
+    signs, problems = [], []
+    for k in range(7):
+        m, g = moved[k] or None, guess[k]
+        if m is not None and g is not None and m != g:
+            problems.append(f"j{k + 1}: the move says {m:+d}, the fold says {g:+d}")
+        s_ = m if m is not None else g
+        if s_ is None:
+            problems.append(f"j{k + 1}: no sign (no move seen and the fold can't tell)")
+        signs.append(s_ or 1)
+        print(f"j{k + 1}: move {m if m is None else f'{m:+d}'}, fold {g if g is None else f'{g:+d}'}")
+    gs = gripper_sign(now.pos[7], now.min[7], now.max[7], is_open)
+    if gs is None:
+        problems.append("gripper: half open, its sign can't be told by hand (open or close it fully first)")
+    signs.append(gs or 1)
+    print("signs: " + ",".join("+" if x > 0 else "-" for x in signs))
+    if problems:
+        print("teleopd: not written:\n  " + "\n  ".join(problems), file=sys.stderr)
+        return 3
+    try:
+        cals, report = arm_calibration(folded, rig, signs)
+    except ValueError as e:
+        print(f"teleopd: {e}", file=sys.stderr)
+        return 2
+    print("\n".join(report))
+    if a.dry_run:
+        return 0
+    path = Path(a.file) if a.file else CAL_PATH
+    cal = Calibration.load(path)
+    for c in cals:
+        cal.joints[c.joint] = c
+    cal.save(path)
+    print(f"written to {path}; restart teleopd to load it")
+    return 0
+
+
+def _collision_check(a) -> int:
+    """Live, motors off: the arm's closest parts as the collision model sees them, to check it against the real arm."""
+    import numpy as np
+    import json
+    import time
+    import urllib.request
+    from .calibration import Calibration
+    from .collision import CollisionModel
+    from .kinematics import FOLD_L, FOLD_R, Rig
+    rig, cal = Rig.load(), Calibration.load()
+    model = CollisionModel.load(rig)
+    fold = {"L": FOLD_L, "R": FOLD_R}
+
+    def arm(side: str) -> np.ndarray:
+        with urllib.request.urlopen(f"{a.api.rstrip('/')}/api/arm/{'right' if side == 'R' else 'left'}", timeout=3) as r:
+            pos = json.loads(r.read())["pos"]
+        q = [cal.to_rad(f"{side}_j{k + 1}", pos[k]) for k in range(7)]
+        return np.array([fold[side][k] if v is None else v for k, v in enumerate(q)])
+
+    other = "L" if a.side == "R" else "R"
+    names = model.pair_names(a.side)
+    print("motors stay off; move the arm by hand. Neck assumed straight ahead. Ctrl+C to stop.", flush=True)
+    end = time.monotonic() + a.seconds
+    while time.monotonic() < end:
+        d = model.distances(a.side, arm(a.side), [arm(other)], (0.0, 0.0))
+        order = np.argsort(d)[:3]
+        print(" | ".join(f"{names[i]} {d[i] * 100:4.1f} cm{' <' if d[i] < model.margins[a.side][i] else ''}"
+                         for i in order), flush=True)
+        time.sleep(0.5)
+    return 0
+
+
+def _cal_gripper(a) -> int:
+    """Powered sweep at 20 % force to find the gripper's end stops, then the panel's CALIBRATE on joint 8."""
+    from .gripper_sweep import HttpArm, SweepError, calibrate_gripper
+    if not a.yes:
+        print(f"The {'right' if a.side == 'R' else 'left'} gripper will close and open slowly at 20 % force, and "
+              "the arm will hold its pose meanwhile. Support the arm, keep fingers out of the jaws.")
+        if input("Type yes to go: ").strip().lower() != "yes":
+            return 1
+    try:
+        mid, half = calibrate_gripper(HttpArm(a.api, a.side))
+    except SweepError as e:
+        print(f"teleopd: {e}", file=sys.stderr)
+        return 3
+    print(f"gripper: middle {mid}, half span {half} steps: calibrated (the arm is limp again)")
+    return 0
+
+
+def _drive_report(a) -> int:
+    import time
+    from .drive_log import DATA_DIR, veer_report
+    r = veer_report(Path(a.dir) if a.dir else DATA_DIR, since=time.time() - a.minutes * 60)
+    for k in ("forward", "backward"):
+        x = r[k]
+        print(f"{k}: {x['n']} straight samples, {x['v']:.2f} m/s, encoders say "
+              f"{x['deg_per_m']:+.1f} deg per metre ({'left' if x['deg_per_m'] > 0 else 'right'})")
+    return 0
+
+
+def _arm_report(a) -> int:
+    import time
+    from .arm_log import DATA_DIR, follow_report
+    r = follow_report(Path(a.dir) if a.dir else DATA_DIR, since=time.time() - a.minutes * 60)
+    if not r:
+        print("no following in that time")
+    for side, x in sorted(r.items()):
+        print(f"{side}: {x['moves']} move{'s' if x['moves'] != 1 else ''} "
+              "(cosines with the hand: 1 = the hand's way, 0 = across, -1 = backwards)")
+        for m in x["by_move"]:
+            print(f"  {m['at']} hand {m['hand_axis']} {m['hand_cm']:.1f} cm, gripper {m['meas_cm']:.1f} cm: "
+                  f"goal {m['hand_goal_cos']:+.2f} cmd {m['hand_cmd_cos']:+.2f} meas {m['hand_meas_cos']:+.2f}"
+                  + (f", guard blocked {m['blocked']:.0%}" if m["blocked"] else ""))
+        if x["fit"] is not None:
+            print("  gripper = M @ hand, M rows x y z: " + "  ".join(
+                "[" + " ".join(f"{v:+.2f}" for v in row) + "]" for row in x["fit"]))
+    return 0
+
+
 def _watch(a) -> int:
     from .calibration import Calibration
     from .kinematics import Rig
@@ -276,6 +453,26 @@ def _watch(a) -> int:
         if time.monotonic() - last >= 0.2:
             last = time.monotonic()
             print(" | ".join(describe(robot, rig)) if robot.link_ok else "no STATE from the Teensy", flush=True)
+    return 0
+
+
+def _neck_range(a) -> int:
+    from .calibration import Calibration
+    from .neck_range import NeckRange, measure
+    from .real_robot import RealRobot, SerialTransport
+    cal = Calibration.load()
+    robot = RealRobot(SerialTransport(a.teensy), cal, arms=(), neck=False)
+    rng = NeckRange()
+    print(f"neck limp for {a.seconds:.0f} s: move the head by hand to each end and hold it there a moment", flush=True)
+    measure(robot, rng, a.seconds)
+    if rng.pan is None and rng.tilt is None:
+        print("no neck readings: is teleopd stopped and the realtime port right?")
+        return 1
+    print("\n".join(rng.summary(cal)))
+    cmds = rng.suggest(cal, a.margin_deg)
+    if cmds:
+        print(f"to store this range ({a.margin_deg:g} deg inside what the hand reached; a cable may need less):")
+        print("\n".join("  " + c for c in cmds))
     return 0
 
 
@@ -359,10 +556,42 @@ def main(argv=None) -> int:
     ca.add_argument("--console", default=None, help="/dev/serial/by-id/...-if00")
     ca.add_argument("--file", default=None)
     ca.set_defaults(fn=_cal_arm)
+    cs = sub.add_parser("cal-signs", help="guided: fold the arm, move each joint; writes its calibration signs")
+    cs.add_argument("--side", choices=("L", "R"), required=True)
+    cs.add_argument("--api", default="http://127.0.0.1:8080", help="robot-face, which owns the Teensy console")
+    cs.add_argument("--gripper", choices=("open", "closed"), default=None, help="instead of asking")
+    cs.add_argument("--timeout", type=float, default=60.0, help="seconds to wait at each step")
+    cs.add_argument("--dry-run", action="store_true")
+    cs.add_argument("--file", default=None)
+    cs.set_defaults(fn=_cal_signs)
+    cc = sub.add_parser("collision-check", help="live, motors off: the arm's closest parts per the collision model")
+    cc.add_argument("--side", choices=("L", "R"), required=True)
+    cc.add_argument("--api", default="http://127.0.0.1:8080")
+    cc.add_argument("--seconds", type=float, default=120.0)
+    cc.set_defaults(fn=_collision_check)
+    cg = sub.add_parser("cal-gripper", help="powered low-force sweep: the gripper's range, then CALIBRATE")
+    cg.add_argument("--side", choices=("L", "R"), required=True)
+    cg.add_argument("--api", default="http://127.0.0.1:8080")
+    cg.add_argument("--yes", action="store_true", help="don't ask (someone is watching the arm)")
+    cg.set_defaults(fn=_cal_gripper)
+    dr = sub.add_parser("drive-report", help="the encoders' turn per metre on straight stretches, fwd and back")
+    dr.add_argument("--minutes", type=float, default=60.0)
+    dr.add_argument("--dir", default=None)
+    dr.set_defaults(fn=_drive_report)
+    ar = sub.add_parser("arm-report", help="for each move of the hand while an arm followed: did the gripper go "
+                                           "the same way (goal, command, measured)")
+    ar.add_argument("--minutes", type=float, default=60.0)
+    ar.add_argument("--dir", default=None)
+    ar.set_defaults(fn=_arm_report)
     wa = sub.add_parser("watch")
     wa.add_argument("--teensy", required=True)
     wa.add_argument("--seconds", type=float, default=60.0)
     wa.set_defaults(fn=_watch)
+    nr = sub.add_parser("neck-range", help="neck limp, move the head by hand: its real range and the lines to store it")
+    nr.add_argument("--teensy", required=True)
+    nr.add_argument("--seconds", type=float, default=180.0)
+    nr.add_argument("--margin-deg", type=float, default=1.0)
+    nr.set_defaults(fn=_neck_range)
     cd = sub.add_parser("cal-drive")
     cd.add_argument("--counts", type=int, required=True)
     cd.add_argument("--dir-l", type=int, default=1)
