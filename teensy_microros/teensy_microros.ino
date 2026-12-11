@@ -31,6 +31,8 @@
     publish   /teensy/heartbeat      std_msgs/Int32     seq, 1 Hz
     publish   /teensy/temperature    std_msgs/Float32   die temp C, 1 Hz
     publish   /teensy/battery_main   std_msgs/Float32   main battery V, 1 Hz
+    publish   /teensy/air_temperature std_msgs/Float32  DHT22 air temp C, 1 Hz while fresh (climate.ino)
+    publish   /teensy/humidity       std_msgs/Float32   DHT22 relative humidity %, 1 Hz while fresh
     subscribe /teensy/led            std_msgs/Bool      onboard LED
 
   The LED is the only actuator that exists yet. It proves the subscribe path
@@ -54,6 +56,7 @@
 #include "src/rt/sts.h"
 #include "src/rt/drive.h"
 #include "src/rt/rt_logic.h"
+#include "src/dht22.h"   // temperature and humidity (climate.ino)
 #include <EEPROM.h>
 #include <micro_ros_arduino.h>
 
@@ -109,7 +112,7 @@ size_t arduino_transport_read(struct uxrCustomTransport * transport,
 
 // ---------------------------------------------------------------------------
 
-const char *FW_VERSION = "microros-0.5.1";
+const char *FW_VERSION = "microros-0.7.0";
 const int LED_PIN = 13;
 const uint32_t HEARTBEAT_MS = 1000;
 
@@ -257,6 +260,8 @@ rcl_publisher_t   pub_heartbeat;
 rcl_publisher_t   pub_temperature;
 rcl_publisher_t   pub_battery_main;
 rcl_publisher_t   pub_light;
+rcl_publisher_t   pub_air_temp;
+rcl_publisher_t   pub_humidity;
 rcl_subscription_t sub_led;
 rcl_subscription_t sub_strip;
 
@@ -264,6 +269,8 @@ std_msgs__msg__Int32   msg_heartbeat;
 std_msgs__msg__Float32 msg_temperature;
 std_msgs__msg__Float32 msg_battery_main;
 std_msgs__msg__Float32 msg_light;
+std_msgs__msg__Float32 msg_air_temp;
+std_msgs__msg__Float32 msg_humidity;
 std_msgs__msg__Bool    msg_led;
 std_msgs__msg__Float32 msg_strip;
 
@@ -377,6 +384,14 @@ bool createEntities() {
       &pub_light, &node,
       ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32), "teensy/light_level"));
 
+  RCCHECK(rclc_publisher_init_default(
+      &pub_air_temp, &node,
+      ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32), "teensy/air_temperature"));
+
+  RCCHECK(rclc_publisher_init_default(
+      &pub_humidity, &node,
+      ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Float32), "teensy/humidity"));
+
   RCCHECK(rclc_subscription_init_default(
       &sub_led, &node,
       ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Bool), "teensy/led"));
@@ -405,6 +420,8 @@ void destroyEntities() {
   rcl_publisher_fini(&pub_temperature, &node);
   rcl_publisher_fini(&pub_battery_main, &node);
   rcl_publisher_fini(&pub_light, &node);
+  rcl_publisher_fini(&pub_air_temp, &node);
+  rcl_publisher_fini(&pub_humidity, &node);
   rcl_subscription_fini(&sub_led, &node);
   rcl_subscription_fini(&sub_strip, &node);
   rclc_executor_fini(&executor);
@@ -1614,6 +1631,8 @@ void handleCommand(char *cmd) {
     sendBattery();
   } else if (strcmp(cmd, "LIGHT") == 0) {
     sendLight();
+  } else if (strcmp(cmd, "CLIMATE") == 0) {
+    sendClimate();
   } else if (strcmp(cmd, "CAL dark") == 0) {
     // Cover the sensor, then send this.
     ldrRawDark = analogRead(LDR_PIN);
@@ -1763,6 +1782,7 @@ void setup() {
 
   driveSetup();                // drive PWM at 20 kHz, encoders on the hardware decoders
   sonarSetup();
+  climateSetup();              // DHT22 on pin 19, read without blocking
 
   // Neck servos
   servoPan.attach(SERVO_PAN_PIN);
@@ -1796,6 +1816,7 @@ void loop() {
   armWatchdog();
   driveUpdate();
   sonarUpdate();
+  climateUpdate();
   driveWatchUpdate();
 
   // --- Smooth servo motion: time-based, speed-limited, 50 Hz ---
@@ -1917,6 +1938,10 @@ void loop() {
       RCSOFT(rcl_publish(&pub_temperature, &msg_temperature, NULL));
       RCSOFT(rcl_publish(&pub_battery_main, &msg_battery_main, NULL));
       RCSOFT(rcl_publish(&pub_light, &msg_light, NULL));
+      if (climateFresh(&msg_air_temp.data, &msg_humidity.data)) {
+        RCSOFT(rcl_publish(&pub_air_temp, &msg_air_temp, NULL));
+        RCSOFT(rcl_publish(&pub_humidity, &msg_humidity, NULL));
+      }
     }
 
     Serial.print("HEARTBEAT seq=");  Serial.print(heartbeatSeq);

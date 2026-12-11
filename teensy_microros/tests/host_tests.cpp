@@ -11,6 +11,7 @@
 #include "src/rt/frames.h"
 #include "src/rt/drive.h"
 #include "src/rt/rt_logic.h"
+#include "src/dht22.h"
 
 static std::vector<uint8_t> file_bytes(const char *path) {
   std::ifstream f(path, std::ios::binary);
@@ -450,6 +451,76 @@ TEST(drive_step_never_creeps_into_a_stale_close_obstacle) {   // phase 4 review 
   CHECK(p.counts[0] < 5.0f && p.counts[1] < 5.0f);    // it did not move
 }
 
+// Gears (log 077): the stop line moves out with speed, 15 cm + 0.3 s of travel, in both directions.
+TEST(stop_distance_grows_with_speed) {
+  uint32_t age[4] = {20, 20, 20, 20};
+  struct { int16_t v; uint16_t stops, passes; } rows[] = {
+      {1, 15, 16},      // creeping: the old 15 cm
+      {300, 24, 25},    // 15 + 9 cm
+      {450, 28, 29},    // 15 + 13.5 cm
+  };
+  for (auto &r : rows) {
+    for (int dir : {1, -1}) {
+      int a = dir > 0 ? 0 : 2;
+      int16_t v = (int16_t)(dir * r.v);
+      uint8_t stop_flag = dir > 0 ? SF_STOP_FRONT : SF_STOP_BACK;
+      uint16_t s[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+      uint8_t f = 0;
+      s[a + 1] = r.stops;
+      CHECK_EQ(stop_rule(v, s, age, &f), 0);
+      CHECK(f & stop_flag);
+      s[a + 1] = r.passes;
+      f = 0;
+      CHECK_EQ(stop_rule(v, s, age, &f), v);
+      CHECK(!(f & stop_flag));
+    }
+  }
+}
+
+TEST(stop_distance_stale_close_reading_still_blocks_at_speed) {   // a stale reading inside the line still stops
+  uint16_t s[4] = {27, 0xFFFF, 0xFFFF, 0xFFFF};
+  uint32_t age[4] = {400, 400, 20, 20};
+  uint8_t f = 0;
+  CHECK_EQ(stop_rule(450, s, age, &f), 0);
+  CHECK(f & SF_STOP_FRONT);
+  uint16_t far[4] = {80, 80, 0xFFFF, 0xFFFF};
+  f = 0;
+  CHECK_EQ(stop_rule(450, far, age, &f), STALE_CAP_MM_S);   // a stale clear reading: still only a creep
+}
+
+TEST(drive_caps_are_what_drive_step_clamps_to) {
+  CHECK_EQ(DRIVE_V_MAX, 450);
+  CHECK_EQ(DRIVE_W_MAX, 1600);
+  CHECK(DRIVE_MAX_DUTY == 0.95f);
+  DriveConfig c{33.15f, 291.3f, DRIVE_MAX_DUTY, DRIVE_V_MAX, DRIVE_W_MAX, 5, 20, {1, 1}};
+  DriveLoop L;
+  uint8_t f = 0, f2 = 0;
+  uint32_t t = 0;
+  for (int k = 0; k < 200; k++) {                    // 2 s at a far-too-fast command: the ramp stops at the cap
+    t += 10000;
+    DriveInputs in = fwd(t, 0, 0, 2000);
+    in.enc[0] = in.enc[1] = (int32_t)(k * 22);       // the wheels roughly follow: no trip
+    drive_step(L, c, in, &f, &f2);
+  }
+  CHECK_EQ(L.v, 450);
+  L.restart();
+  float top = 0.0f;
+  for (int k = 0; k < 400 && !L.tripped; k++) {      // a stalled wheel: the duty climbs to the cap, never past it
+    t += 10000;
+    drive_step(L, c, fwd(t, 0, 0, 2000), &f, &f2);
+    top = fabsf(L.duty[0]) > top ? fabsf(L.duty[0]) : top;
+  }
+  CHECK(top > 0.94f && top <= 0.95f);
+  L.restart();
+  for (int k = 0; k < 200; k++) {
+    t += 10000;
+    DriveInputs in = fwd(t, -k * 11, k * 11, 0);     // turning in place, the wheels following
+    in.cmd_w = 5000;
+    drive_step(L, c, in, &f, &f2);
+  }
+  CHECK_EQ(L.w, 1600);
+}
+
 TEST(state_carries_drive_flags) {
   State s{};
   s.flags2 = DF_FAULT | DF_STOPPED;
@@ -480,6 +551,118 @@ TEST(center_offset_moves_the_reading_to_2048) {
       int after = (((reading - (ofs - old_ofs)) % 4096) + 4096) % 4096;
       CHECK(after == 2048 || after == 2047 || after == 2049);   // +-2048 itself can't be stored: one count off
     }
+}
+
+// ---- DHT22 (temperature and humidity, pin 19): decoding the edges the ISR timestamps ----
+
+// The edges one real exchange produces, as the ISR records them (time in µs, the line level right after the edge):
+// our release (line rises), the sensor's 80 µs low + 80 µs high answer, then per bit 50 µs low and 26 µs (0) or
+// 70 µs (1) high, and the sensor letting go at the end. jitter_us is added to every high pulse.
+static void dht_frame(const uint8_t bytes[5], std::vector<uint32_t> &us, std::vector<uint8_t> &lv,
+                      int jitter_us = 0, int skip_release = 0) {
+  uint32_t t = 1000;
+  us.clear(); lv.clear();
+  auto edge = [&](uint8_t level, uint32_t dt) { t += dt; us.push_back(t); lv.push_back(level); };
+  if (!skip_release) edge(1, 0);   // we let go: the pull-up lifts the line
+  edge(0, 30);                     // the sensor answers: low 80
+  edge(1, 80);                     // high 80
+  edge(0, 80);
+  for (int i = 0; i < 40; i++) {
+    bool one = bytes[i / 8] & (0x80 >> (i % 8));
+    edge(1, 50);                                   // 50 µs low before every bit
+    edge(0, (one ? 70 : 26) + jitter_us);          // the bit is the high width
+  }
+  edge(1, 50);                     // the sensor lets go
+}
+
+TEST(dht22_decodes_a_reading) {
+  const uint8_t b[5] = {0x02, 0x8C, 0x01, 0x5F, 0xEE};   // 65.2 %, 35.1 °C
+  std::vector<uint32_t> us; std::vector<uint8_t> lv;
+  dht_frame(b, us, lv);
+  float t = 0, rh = 0;
+  CHECK_EQ(dht22Decode(us.data(), lv.data(), us.size(), &t, &rh), DHT22_OK);
+  CHECK(t > 35.09f && t < 35.11f);
+  CHECK(rh > 65.19f && rh < 65.21f);
+}
+
+TEST(dht22_decodes_below_zero) {
+  const uint8_t b[5] = {0x01, 0x90, 0x80, 0x65, 0x76};   // 40.0 %, -10.1 °C (sign bit, not two's complement)
+  std::vector<uint32_t> us; std::vector<uint8_t> lv;
+  dht_frame(b, us, lv);
+  float t = 0, rh = 0;
+  CHECK_EQ(dht22Decode(us.data(), lv.data(), us.size(), &t, &rh), DHT22_OK);
+  CHECK(t < -10.09f && t > -10.11f);
+  CHECK(rh > 39.99f && rh < 40.01f);
+}
+
+TEST(dht22_does_not_need_the_release_edge) {
+  const uint8_t b[5] = {0x02, 0x8C, 0x01, 0x5F, 0xEE};
+  std::vector<uint32_t> us; std::vector<uint8_t> lv;
+  dht_frame(b, us, lv, 0, 1);
+  float t = 0, rh = 0;
+  CHECK_EQ(dht22Decode(us.data(), lv.data(), us.size(), &t, &rh), DHT22_OK);
+  CHECK(t > 35.09f && t < 35.11f);
+}
+
+TEST(dht22_tolerates_late_interrupts) {
+  const uint8_t b[5] = {0x02, 0x8C, 0x01, 0x5F, 0xEE};
+  float t = 0, rh = 0;
+  std::vector<uint32_t> us; std::vector<uint8_t> lv;
+  dht_frame(b, us, lv, 12);            // every high pulse 12 µs long: 38 still a 0
+  CHECK_EQ(dht22Decode(us.data(), lv.data(), us.size(), &t, &rh), DHT22_OK);
+  dht_frame(b, us, lv, -12);           // and 12 µs short: 58 still a 1
+  CHECK_EQ(dht22Decode(us.data(), lv.data(), us.size(), &t, &rh), DHT22_OK);
+  CHECK(rh > 65.19f && rh < 65.21f);
+}
+
+TEST(dht22_rejects_a_bad_checksum) {
+  const uint8_t b[5] = {0x02, 0x8C, 0x01, 0x5F, 0xEF};
+  std::vector<uint32_t> us; std::vector<uint8_t> lv;
+  dht_frame(b, us, lv);
+  float t = 1, rh = 1;
+  CHECK_EQ(dht22Decode(us.data(), lv.data(), us.size(), &t, &rh), DHT22_BAD_CHECKSUM);
+  CHECK(t == 1 && rh == 1);            // outputs untouched on failure
+}
+
+TEST(dht22_no_edges_is_no_reply) {
+  float t = 0, rh = 0;
+  CHECK_EQ(dht22Decode(nullptr, nullptr, 0, &t, &rh), DHT22_NO_REPLY);
+  const uint32_t us[1] = {5};
+  const uint8_t lv[1] = {1};           // only our own release: nobody answered
+  CHECK_EQ(dht22Decode(us, lv, 1, &t, &rh), DHT22_NO_REPLY);
+}
+
+TEST(dht22_a_cut_off_reply_is_short) {
+  const uint8_t b[5] = {0x02, 0x8C, 0x01, 0x5F, 0xEE};
+  std::vector<uint32_t> us; std::vector<uint8_t> lv;
+  dht_frame(b, us, lv);
+  float t = 0, rh = 0;
+  CHECK_EQ(dht22Decode(us.data(), lv.data(), 40, &t, &rh), DHT22_SHORT);
+}
+
+TEST(dht22_rejects_a_stretched_pulse) {
+  const uint8_t b[5] = {0x02, 0x8C, 0x01, 0x5F, 0xEE};
+  std::vector<uint32_t> us; std::vector<uint8_t> lv;
+  dht_frame(b, us, lv);
+  for (size_t i = 61; i < us.size(); i++) us[i] += 200;   // edge 61 is a fall: one high pulse held 200 µs too long
+  float t = 0, rh = 0;
+  CHECK_EQ(dht22Decode(us.data(), lv.data(), us.size(), &t, &rh), DHT22_BAD_PULSE);
+}
+
+TEST(dht22_rejects_impossible_humidity) {
+  const uint8_t b[5] = {0x03, 0xE9, 0x00, 0xC8, 0xB4};    // 100.1 %, 20.0 °C, checksum right
+  std::vector<uint32_t> us; std::vector<uint8_t> lv;
+  dht_frame(b, us, lv);
+  float t = 0, rh = 0;
+  CHECK_EQ(dht22Decode(us.data(), lv.data(), us.size(), &t, &rh), DHT22_OUT_OF_RANGE);
+}
+
+TEST(dht22_result_names) {
+  CHECK(std::strcmp(dht22ResultName(DHT22_OK), "ok") == 0);
+  CHECK(std::strcmp(dht22ResultName(DHT22_NO_REPLY), "no_reply") == 0);
+  CHECK(std::strcmp(dht22ResultName(DHT22_BAD_CHECKSUM), "bad_checksum") == 0);
+  CHECK(std::strcmp(dht22ResultName(DHT22_NOT_READ), "not_read") == 0);
+  CHECK(std::strcmp(dht22ResultName(DHT22_NO_TIMER), "no_timer") == 0);
 }
 
 int main() { return run_all_tests(); }

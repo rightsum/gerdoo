@@ -7,6 +7,11 @@
 #include "frames.h"
 
 const uint16_t STOP_CM = 15;
+// The speed caps (gears, log 077). The 36GP-555 motors (160 rpm at 12 V, ~555 mm/s free on the 33.15 mm wheels)
+// top out near 200 mm/s at 40 % duty, so the speed loop was saturating below the old 300 mm/s target: the duty cap
+// is now 0.95 and gear 3 asks for 450 mm/s.
+const float DRIVE_MAX_DUTY = 0.95f;
+const int16_t DRIVE_V_MAX = 450, DRIVE_W_MAX = 1600;       // mm/s, mrad/s
 const uint32_t SONAR_FRESH_MS = 150;
 const int16_t STALE_CAP_MM_S = 50;
 
@@ -39,7 +44,13 @@ struct SpeedPI {
   }
 };
 
-// Sensors FL, FR, BL, BR. A reading at or under STOP_CM in the direction of travel stops that direction, however
+// The stop line grows with speed: STOP_CM plus 0.3 s of travel (15 cm creeping, 24 cm at 300 mm/s, 28.5 at 450).
+inline bool inside_stop_line(uint16_t cm, int16_t v_mm_s) {
+  uint32_t speed = (uint32_t)(v_mm_s < 0 ? -(int32_t)v_mm_s : v_mm_s);
+  return 100u * cm <= 100u * STOP_CM + 3u * speed;
+}
+
+// Sensors FL, FR, BL, BR. A reading inside the stop line in the direction of travel stops that direction, however
 // old it is: only a fresh reading further away clears it. A stale reading (older than SONAR_FRESH_MS) is not
 // trusted as clear either: the speed is capped to a creep.
 inline int16_t stop_rule(int16_t v_mm_s, const uint16_t sonar_cm[4], const uint32_t age_ms[4], uint8_t *flags) {
@@ -47,7 +58,7 @@ inline int16_t stop_rule(int16_t v_mm_s, const uint16_t sonar_cm[4], const uint3
   int a = v_mm_s > 0 ? 0 : 2;
   bool stale = false;
   for (int k = a; k < a + 2; k++) {
-    if (sonar_cm[k] != 0xFFFF && sonar_cm[k] <= STOP_CM) {
+    if (sonar_cm[k] != 0xFFFF && inside_stop_line(sonar_cm[k], v_mm_s)) {
       *flags |= v_mm_s > 0 ? SF_STOP_FRONT : SF_STOP_BACK;
       return 0;
     }
