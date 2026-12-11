@@ -9,7 +9,8 @@ extends Node
 
 signal pressed(button: String)
 
-const NAMES := ["x", "y", "a", "b", "l_click", "r_click", "l_trig", "r_trig", "fold", "save", "discard"]
+const NAMES := ["x", "y", "a", "b", "l_click", "r_click", "l_trig", "r_trig", "fold", "save", "discard", "gear1",
+	"gear2", "gear3"]   # fold..gear3: not physical, the menu presses them (inject)
 const RECENTER_HOLD_S := 0.3
 
 var focused := false
@@ -19,6 +20,7 @@ var _inject := 0
 var _inject_frames := 0
 var _recentered_at := -100.0
 var _prev_bits := 0
+var pointing := false   # set by Pointer while the right controller is on a menu panel
 var last_l_stick := Vector2.ZERO   # what was read from the controllers, for the drive card
 var last_r_stick := Vector2.ZERO
 
@@ -50,8 +52,9 @@ static func hand_tracked(has_data: bool, confidence: int) -> bool:
 	return has_data and confidence == XRPose.XR_TRACKING_CONFIDENCE_HIGH
 
 
-static func flags(is_focused: bool, head: bool, l: bool, r: bool) -> int:
-	return (1 if is_focused else 0) | (2 if head else 0) | (4 if l else 0) | (8 if r else 0)
+## pointing: the right controller points at a menu panel, so its trigger clicks there and not the right gripper.
+static func flags(is_focused: bool, head: bool, l: bool, r: bool, pointing := false) -> int:
+	return (1 if is_focused else 0) | (2 if head else 0) | (4 if l else 0) | (8 if r else 0) | (16 if pointing else 0)
 
 
 static func pose_ok(p: Vector3, q: Quaternion) -> bool:
@@ -96,7 +99,7 @@ func control_fields() -> Dictionary:
 		"l_trig": left.get_float("trigger") > 0.5, "r_trig": right.get_float("trigger") > 0.5,
 	})
 	return {
-		"flags": flags(focused, head_ok, l[2], r[2]), "buttons": buttons,
+		"flags": flags(focused, head_ok, l[2], r[2], pointing), "buttons": buttons,
 		"head_pos": camera.transform.origin if head_ok else Vector3.ZERO,
 		"head_quat": head_q if head_ok else Quaternion.IDENTITY,
 		"left_pos": l[0], "left_quat": l[1], "right_pos": r[0], "right_quat": r[1],

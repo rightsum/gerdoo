@@ -3,7 +3,7 @@ extends RefCounted
 
 func test_defaults_match_teleopd() -> void:
 	var s := Settings.new()
-	T.eq(s.packet_values(), {1: 1.0, 2: 90.0, 3: 0.4, 4: 0.6, 5: 2.0, 6: 0.3, 7: 0.0}, "defaults")
+	T.eq(s.packet_values(), {1: 1.0, 2: 90.0, 3: 0.4, 4: 0.6, 5: 2.0, 7: 0.0}, "defaults (no 6: the gear sets the speed)")
 
 
 func test_clamps() -> void:
@@ -25,7 +25,7 @@ func test_rev_bumps() -> void:
 
 func test_ack() -> void:
 	var s := Settings.new()
-	s.set_value(Settings.MAX_DRIVE_SPEED, 0.2)
+	s.set_value(Settings.GRIP_FORCE_CAP, 0.5)
 	T.ok(not s.acked(0), "not acked yet")
 	T.ok(s.acked(s.rev), "acked when the state echoes the rev")
 

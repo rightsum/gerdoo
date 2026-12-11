@@ -185,8 +185,23 @@ func show_section(s: String) -> void:
 				row.add_child(b)
 			_content.add_child(UI.label("Drive assist", 26, UI.SOFT))
 			_content.add_child(row)
-			_slider("Max speed", Settings.MAX_DRIVE_SPEED, 0.05, 0.30, 0.01, "%.2f m/s")
-			_content.add_child(UI.para("The 15 cm stop is always on, whatever the setting.", 560))
+			_content.add_child(UI.label("Gear (right squeeze click: 1 › 2 › 3 › 1)", 26, UI.SOFT))
+			var gears := HBoxContainer.new()
+			var now := HudModel.gear(link.last_state) if link else 0
+			for g in [1, 2, 3]:
+				var gb := Button.new()
+				gb.text = ["1 · slow", "2 · medium", "3 · fast"][g - 1]   # speeds: teleopd's GEARS (the drive card's cap)
+				gb.toggle_mode = true
+				gb.button_pressed = now == g
+				gb.pressed.connect(func():
+					if input:
+						input.inject("gear%d" % g)
+					for k in gears.get_child_count():
+						gears.get_child(k).button_pressed = k == g - 1)
+				gears.add_child(gb)
+			_content.add_child(gears)
+			_content.add_child(UI.para("Every session starts in gear 1. The stop line moves out with speed: 15 cm "
+				+ "creeping, about 28 cm at full speed in gear 3. It is always on.", 560))
 		"Recording":
 			_recording_page()
 		"Face & mood", "Lights", "Reactor screen", "Voice", "Audio":

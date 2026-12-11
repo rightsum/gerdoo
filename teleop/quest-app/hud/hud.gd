@@ -20,6 +20,7 @@ var _pills: HBoxContainer
 var _notes_box: VBoxContainer
 var _neck: NeckBox
 var _neck_text: Label
+var _drive_caps: Label
 var _drive_v: Label
 var _drive_sub: Label
 var _arms_title: Label
@@ -29,6 +30,9 @@ var _closest: Label
 var _hint_l: Label
 var _hint_r: Label
 var _refresh := 0.0
+var _gear := 0             # the last gear teleopd reported (0: none yet)
+var _pulses_left := 0      # gear change: N short pulses on the right controller for gear N
+var _pulse_wait := 0.0
 var _placed := false
 
 
@@ -107,7 +111,8 @@ func _ready() -> void:
 	neck[1].add_child(UI.para("Ring: your head. Dot: robot neck. Box: pan ±90°, tilt −15° to +30°.", 420))
 	rv.add_child(neck[0])
 	var drive := UI.card()
-	drive[1].add_child(UI.caps("Drive"))
+	_drive_caps = UI.caps("Drive")
+	drive[1].add_child(_drive_caps)
 	_drive_v = UI.label("0.00 m/s", 44)
 	drive[1].add_child(_drive_v)
 	_drive_sub = UI.label("", 24, UI.SOFT)
@@ -157,10 +162,20 @@ func _ready() -> void:
 	twin.rotation.y = y + PI
 	add_child(twin)
 	if link:
-		link.state_received.connect(func(s): state = s)
+		link.state_received.connect(_on_state)
 		link.note_received.connect(func(_id, text): add_note(text))
 		link.lidar_received.connect(func(r): lidar = r)
 	_update()
+
+
+func _on_state(s: Dictionary) -> void:
+	state = s
+	var g := HudModel.gear(s)
+	var n := HudModel.gear_pulses(_gear, g)
+	if n > 0:
+		_pulses_left = n
+		_pulse_wait = 0.0
+	_gear = g
 
 
 func add_note(text: String) -> void:
@@ -181,6 +196,13 @@ func _process(delta: float) -> void:
 		_placed = true
 	elif not _placed and camera:
 		position = camera.global_position
+	if _pulses_left > 0:
+		_pulse_wait -= delta
+		if _pulse_wait <= 0.0:
+			if input:
+				input.pulse("right", 0.7, 0.06)
+			_pulses_left -= 1
+			_pulse_wait = 0.18
 	_refresh += delta
 	if _refresh >= 0.1:
 		_refresh = 0.0
@@ -217,6 +239,8 @@ func _update() -> void:
 		_neck.ring = HudModel.neck_dot(head.x, head.y)
 		_neck.queue_redraw()
 		_neck_text.text = "pan %+d°   tilt %+d°" % [int(rad_to_deg(j[16])), int(rad_to_deg(j[17]))]
+		_drive_caps.text = ("Drive · " + HudModel.gear_text(_gear) + " · R squeeze = gear").to_upper() if _gear > 0 \
+			else "DRIVE"
 		_drive_v.text = "%.2f m/s" % state.drive_v
 		_drive_sub.text = "turn %d°/s · cap %.2f m/s" % [int(rad_to_deg(state.drive_w)), state.drive_cap]
 		if input:
@@ -224,13 +248,13 @@ func _update() -> void:
 		twin.set_joints(j)
 	_arms_title.text = HudModel.ARMS_TEXT.get(mode, "")
 	_arms_body.text = "Zero servo power. Press X: match the rings, then the arms follow your hands." if mode == 0 \
-		else "Squeeze = grip. X folds the arms. Left stick press = emergency hold."
+		else "Hold trigger = grip. X folds the arms. Left stick press = emergency hold."
 	_strip.bars = HudModel.lidar_bars(lidar)
 	_strip.queue_redraw()
 	_closest.text = HudModel.closest(lidar).text if lidar.size() == 360 else ""
 	if mode in [1, 2, 3, 4]:
 		_hint_l.text = "[X] Arms off: fold and go limp"
-		_hint_r.text = "Squeeze = grip, both hands"
+		_hint_r.text = "Hold trigger = grip, both hands"
 	else:
 		_hint_l.text = "[X] Arms on/off    [Y] Menu    L stick ←→ Turn"
-		_hint_r.text = "R stick ↑↓ Drive    [A] Neck on/off    [B] Record"
+		_hint_r.text = "R stick ↑↓ Drive    R squeeze Gear    [A] Neck on/off    [B] Record"

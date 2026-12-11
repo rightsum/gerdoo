@@ -53,6 +53,8 @@ func _process(_delta: float) -> void:
 	var any := panels.any(func(p): return p.is_visible_in_tree())
 	_laser.visible = any and right != null
 	_dot.visible = false
+	if input:
+		input.pointing = false
 	if not any or right == null:
 		return
 	var o := right.global_position
@@ -73,6 +75,8 @@ func _process(_delta: float) -> void:
 			length = o.distance_to(hit)
 			_dot.global_position = hit
 			_dot.visible = true
+			if input:
+				input.pointing = true
 			break
 	_laser.global_transform = Transform3D(Basis.looking_at(d) * Basis(Vector3.RIGHT, PI / 2), o + d * length / 2)
 	_laser.scale = Vector3(1, length, 1)

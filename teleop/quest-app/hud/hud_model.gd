@@ -32,6 +32,20 @@ static func pills(s: Dictionary, rtt_ms: float) -> Array:
 	return out
 
 
+## The drive gear teleopd reports in the state flags, bits 8-9 (0: none, an older teleopd).
+static func gear(s: Dictionary) -> int:
+	return (int(s.get("flags", 0)) >> 8) & 3
+
+
+static func gear_text(g: int) -> String:
+	return "G%d" % g if g > 0 else ""
+
+
+## Right-controller pulses for a gear change: N short pulses for gear N; none for the first state or an unknown gear.
+static func gear_pulses(prev: int, now: int) -> int:
+	return now if prev > 0 and now > 0 and now != prev else 0
+
+
 ## The raw stick values the headset reads (shown on the drive card: if they stay at 0, the sticks are not read).
 static func stick_text(l: Vector2, r: Vector2) -> String:
 	return "sticks  L %+.2f %+.2f   R %+.2f %+.2f" % [l.x, l.y, r.x, r.y]

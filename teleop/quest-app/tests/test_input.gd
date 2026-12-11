@@ -11,6 +11,7 @@ func test_pack_buttons() -> void:
 func test_flags() -> void:
 	T.eq(InputReader.flags(true, false, false, true), 9, "focused + right")
 	T.eq(InputReader.flags(true, true, true, true), 15, "all")
+	T.eq(InputReader.flags(true, true, true, true, true), 31, "all + pointing at a menu panel")
 
 
 func test_pose_ok() -> void:
@@ -46,3 +47,9 @@ func test_desktop_driver_never_runs_on_the_headset() -> void:
 	T.ok(not DesktopDriver.should_run(false, true), "not with OpenXR running")
 	T.ok(DesktopDriver.should_run(false, false), "the Mac preview")
 	T.ok(not InputReader.desktop_allowed(true), "the input reader ignores desktop overrides on Android")
+
+
+func test_gear_buttons_are_button_bits() -> void:
+	T.eq(InputReader.pack_buttons({"gear1": true}), 2048, "menu: gear 1")
+	T.eq(InputReader.pack_buttons({"gear2": true}), 4096, "menu: gear 2")
+	T.eq(InputReader.pack_buttons({"gear3": true}), 8192, "menu: gear 3")
