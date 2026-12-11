@@ -32,8 +32,8 @@ teensy console    /dev/serial/by-id/usb-Teensyduino_Dual_Serial_19627940-if00
 teensy micro-ROS  /dev/serial/by-id/usb-Teensyduino_Dual_Serial_19627940-if02
 lidar             /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_ec8fc9bc95d5ef11afac704b49d2c684-if00-port0
 brio 500 camera   /dev/v4l/by-id/usb-046d_Brio_500_2437ZBD0PNK8-video-index0
-arm camera left   /dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.1:1.0-video-index0
-arm camera right  /dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.4:1.0-video-index0
+arm camera left   /dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.4:1.0-video-index0
+arm camera right  /dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.1:1.0-video-index0   (swapped 2026-12-10, log 078)
 ```
 
 ⚠️ **The arm cameras are the exception — by-path, not by-id.** Both OV9281 modules report serial `SN0001`, so `/dev/v4l/by-id/` holds one link for the pair. Their names are their **hub ports**: keep each camera in its own port, or left and right swap. See [log 027](docs/logs/027-2026-10-13-arm-cameras-on-the-panel.md).
@@ -204,7 +204,7 @@ Power comes from the Jetson over USB. **`VIN` stays empty** (max 5.5 V).
 | 2 / 3 | empty (old SG90 neck; the neck is on the servo bus now) | | 3.3V | 3.3 V strip |
 | 4 | D4184 `PWM` (LED strip) | | 23 / 22 | right IBT-2 LPWM / RPWM |
 | 5 / 6 | left IBT-2 RPWM / LPWM | | 21 | right IBT-2 R_EN + L_EN, 10 kΩ to GND |
-| 7 | left IBT-2 R_EN + L_EN, 10 kΩ to GND | | 20–16 | **19:** DHT22 `out` (data), from 2026-12-07 · 20, 18–16 empty |
+| 7 | left IBT-2 R_EN + L_EN, 10 kΩ to GND | | 20–16 | **19:** DHT22 `out` (data), from 2026-12-07; read every 2.5 s without blocking (`climate.ino`, log 076) · 20, 18–16 empty |
 | 8–12 | empty | | 15 (A1) | photoresistor `S` |
 | 3.3V | 3.3 V strip | | 14 (A0) | voltage sensor `S` |
 | 24–27 | empty | | 13 | empty (onboard LED) |

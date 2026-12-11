@@ -90,3 +90,19 @@ func test_stopped_on_the_robot_pill() -> void:
 func test_stick_readout() -> void:
 	T.eq(HudModel.stick_text(Vector2(0.0, 0.0), Vector2(0.05, -0.93)), "sticks  L +0.00 +0.00   R +0.05 -0.93",
 		"what the headset reads")
+
+
+func test_gear_from_the_state_flags() -> void:
+	T.eq(HudModel.gear({"flags": 0x200 | 128 | 4}), 2, "bits 8-9")
+	T.eq(HudModel.gear({"flags": 128}), 0, "an older teleopd: no gear")
+	T.eq(HudModel.gear({}), 0, "no state yet")
+	T.eq(HudModel.gear_text(3), "G3", "drive card")
+	T.eq(HudModel.gear_text(0), "", "unknown: nothing shown")
+
+
+func test_gear_pulses_on_a_change_only() -> void:
+	T.eq(HudModel.gear_pulses(1, 2), 2, "gear 2: two pulses")
+	T.eq(HudModel.gear_pulses(3, 1), 1, "back to gear 1: one pulse")
+	T.eq(HudModel.gear_pulses(2, 2), 0, "no change")
+	T.eq(HudModel.gear_pulses(0, 1), 0, "the first state after connecting: no buzz")
+	T.eq(HudModel.gear_pulses(2, 0), 0, "lost the gear")

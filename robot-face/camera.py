@@ -58,12 +58,14 @@ DEFAULT_FPS = int(os.environ.get("ROBOT_CAMERA_FPS", "30"))
 # 2026-11-06: re-cabled when the 2nd floor went on. The hub moved to Jetson
 # port 2 and the cameras to hub ports 1 and 4 (were 2.1.2 / 2.1.3). Left is
 # hub port 1, right is hub port 4; the user confirmed these match the grippers.
+# 2026-12-10: measured swapped (log 078): jogging the right arm turned hub port 1's view and never port 4's.
+# Right is hub port 1, left is hub port 4.
 ARM_LEFT_DEVICE = os.environ.get(
     "ROBOT_ARM_CAMERA_LEFT",
-    "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.1:1.0-video-index0")
+    "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.4:1.0-video-index0")
 ARM_RIGHT_DEVICE = os.environ.get(
     "ROBOT_ARM_CAMERA_RIGHT",
-    "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.4:1.0-video-index0")
+    "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.1:1.0-video-index0")
 
 # 640x400, not 720p. All three cameras share one USB 2.0 bus, and UVC
 # reserves isochronous bandwidth when a stream opens. Measured on this

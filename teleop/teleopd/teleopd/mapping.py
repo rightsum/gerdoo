@@ -1,4 +1,4 @@
-"""Operator -> robot mapping: head -> neck, controller -> gripper target, squeeze -> gripper, sticks -> drive."""
+"""Operator -> robot mapping: head -> neck, controller -> gripper target, trigger -> gripper, sticks -> drive."""
 from __future__ import annotations
 
 import numpy as np
@@ -83,9 +83,34 @@ class ArmMapper:
         self.engage(ctrl_p_godot, ctrl_q_godot, grip_now, scale, self.yaw)
 
 
-def squeeze_to_grip(s: float, cfg: GripConfig) -> float:
-    s = float(np.clip(s, 0.0, 1.0))
-    return cfg.open + s * (cfg.closed - cfg.open)
+class TriggerGrip:
+    """One gripper from its index trigger: pulled past trigger_on the target ramps to closed at close_speed,
+    eased under trigger_off it ramps to open at open_speed (hysteresis in between). A trigger of None (the right
+    trigger while it clicks the menu) keeps the grip as it is. step() returns (target rad, force 0..1): the menu's
+    force while the jaws move or settle, then min(that, hold_force) while they stay still (holding, or open)."""
+
+    def __init__(self, cfg: GripConfig):
+        self.cfg = cfg
+        self.closing = False
+        self.target = cfg.open
+        self.settled = 0.0
+        self.moving = False
+
+    def step(self, trigger: float | None, dt: float, force: float) -> tuple[float, float]:
+        c = self.cfg
+        if trigger is not None:
+            if trigger >= c.trigger_on:
+                self.closing = True
+            elif trigger <= c.trigger_off:
+                self.closing = False
+        goal, rate = (c.closed, c.close_speed) if self.closing else (c.open, c.open_speed)
+        step = rate * dt
+        before = self.target
+        self.target = float(before + np.clip(goal - before, -step, step))
+        self.moving = abs(self.target - before) > 1e-9
+        self.settled = 0.0 if self.moving else self.settled + dt
+        still = self.settled >= c.settle_s - 1e-9
+        return self.target, (min(force, c.hold_force) if still else force)
 
 
 def sticks_to_drive(r_stick_y: float, l_stick_x: float, prev: tuple[float, float], dt: float,

@@ -22,6 +22,7 @@ class Targets:
     neck_speed: float = 4.7  # rad/s
     rearm_arms: bool = False  # X just pressed: arm torque may come back after a robot link loss
     rearm_neck: bool = False  # A just pressed: neck torque may come back after a robot link loss
+    grip_speed: float | None = None  # rad/s for the gripper servos; None: max_joint_speed
 
 
 @dataclass

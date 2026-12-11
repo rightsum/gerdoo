@@ -129,11 +129,28 @@ Right arm first; someone stands by the robot's touchscreen / console, ready to `
    `~/teleop/teleopd/.venv/bin/python -m teleopd watch --teensy /dev/serial/by-id/...-if04`. Move each joint by hand
    toward its URDF-positive direction: its angle must go up. A line ending in `[torque on: ...]` means the Teensy is
    holding that arm (from an earlier session): `RT STOP` then `RT RESUME` on the console lets it go limp.
-5. `TELEOP_ARMS=right systemctl --user restart teleopd` (or `serve --robot --arms-robot right`). The joint speed is
-   capped at 45°/s (`--speed-cap`), strength 60 %, grip force 40 %. The first pill in the headset says **Robot**.
-6. X, rings, hold still, slow ramp: the arm follows. Left stick press holds everything; `RT STOP` on the console
-   makes everything limp.
-7. Then the left arm the same way, and `--arms-robot both`.
+5. Check the collision model against the real arm, motors off: `~/teleop/teleopd/.venv/bin/python -m teleopd
+   collision-check --side R` prints the closest parts twice a second; move the elbow and gripper toward the body by
+   hand, and where the real gap is about 2 cm it should say about 2 cm.
+6. Turn the arm on with a systemd drop-in (a variable on the `systemctl` command line never reaches the service):
+   `printf '[Service]\nEnvironment=TELEOP_ARMS=right\n' > ~/.config/systemd/user/teleopd.service.d/arms.conf`, then
+   `systemctl --user daemon-reload && systemctl --user restart teleopd` (or `serve --robot --arms-robot right`). The
+   joint speed is capped at 45°/s (`--speed-cap`), strength 60 %, grip force 40 %. The first pill in the headset says
+   **Robot**. Every moving command goes through the collision guard (log 078): 2 cm from the body, head and other
+   arm, 1 cm within one arm; a stop shows as a note, `Arm stopped: ...`.
+7. X unfolds the arm along a planned path out of its rest (log 079). The arm holds still for about a second while the
+   path is planned, then moves. `No clear way to READY for the right arm` means no path was found; the arm stays
+   where it is. Then rings, hold still, slow ramp: the arm follows. Fold (the menu, or X while the arms are out)
+   goes back onto the rest along a planned path and then goes limp. A fold that finds no way back holds and tries
+   again every 5 s, and after 60 s lets go (`Fold stuck ...`). Left stick press holds everything; `RT STOP` on the
+   console makes everything limp.
+8. Then the left arm the same way, and `TELEOP_ARMS=both`.
+
+Calibration by picture (signs and centres), the gripper sweep, the neck's range, and how the collision guard and
+the planner work: [tools/calibration/README.md](tools/calibration/README.md).
+
+The collision model is built from the rig's meshes: after `build_robot_assets.py`, run
+`teleop/teleopd/.venv/bin/python teleop/tools/build_collision_model.py` (dev extras: trimesh, scipy).
 
 ## Wheels on the robot (phase 4)
 
@@ -156,8 +173,12 @@ ground.**
    (`--lidar-port`, `-1` for none). If the scan in the headset is rotated, set `--lidar-offset <deg>` (CCW from
    forward to the LiDAR's zero).
 
-Limits: 0.30 m/s, 1.0 rad/s, 0.5 m/s², duty ≤ 40 %; a sonar pair silent for 150 ms caps that direction at 5 cm/s
-instead of trusting it, and a reading at or under 15 cm keeps blocking until a fresh one says otherwise; a watchdog
+Gears (right squeeze click: 1 › 2 › 3 › 1, or Menu › Drive; every session starts in gear 1): 0.20 m/s and
+0.8 rad/s, 0.33 m/s and 1.2 rad/s, 0.45 m/s and 1.6 rad/s (`GEARS` in `teleopd/config.py`). The firmware caps
+450 mm/s, 1600 mrad/s, 0.5 m/s², duty ≤ 95 % (at the old 40 % the 36GP-555 motors topped out near 0.2 m/s, below
+the old 0.30 m/s target). The stop line moves out with speed: 15 cm + 0.3 s of travel (15 cm creeping, 24 cm at
+0.30 m/s, 28.5 cm at 0.45 m/s). A sonar pair silent for 150 ms caps that direction at 5 cm/s instead of trusting
+it, and a reading inside the stop line keeps blocking until a fresh one says otherwise; a watchdog
 hold stops the wheels at once, and so does a stalled loop (a 30 ms timer cuts the bridges). `MOTOR STOP` on the
 console during a session latches the wheels off, and a wheel that sits at the duty cap without turning (dead
 encoder, stall, reversed wiring) trips them off; both last until `RT STOP`, `RT RESUME`. `ENC ZERO` and `PINTEST`
@@ -237,8 +258,8 @@ the neck catches a 30° head turn in about 0.25 s.
 | Y / B | menu | record: start / stop an episode |
 | Stick | turn | drive forward / back |
 | Stick press | emergency hold | recentre the view |
-| Squeeze | left gripper, proportional | right gripper, proportional |
-| Trigger | select in menus | select in menus (pointer) |
+| Squeeze | unused | gear: click 1 › 2 › 3 › 1 (HUD shows G1–G3, N buzzes for gear N) |
+| Trigger | left gripper: hold = closed, release = open | right gripper the same; on a menu panel it clicks there instead |
 
 Nothing moves until a button is pressed; neck-follow is off when the app connects.
 
@@ -247,11 +268,13 @@ Nothing moves until a button is pressed; neck-follow is off when the app connect
 - [ ] The app connects (the status label disappears) and the pills show the link time in ms.
 - [ ] A: the neck follows the head; fast head turns feel instant and the picture settles.
 - [ ] X: arms unfold, rings appear near chest height; matching both rings and holding still starts the ramp; then the
-      arms follow the hands; squeeze closes the grippers proportionally; wrist views show side by side.
+      arms follow the hands; holding a trigger closes its gripper fully, releasing opens it; wrist views show side by side.
 - [ ] Recentre (right stick press) during follow: no jump. Menu › Arms › scale change during follow: no jump.
 - [ ] Left stick press: emergency hold. Headset off: hold; back within 2 min, X: rings again. Wait 2 min: arms fold.
-- [ ] Drive at the crate: amber, red, buzz, beeps, stop at 15 cm; reversing works.
-- [ ] Menu settings apply (the drive cap changes with Max speed).
+- [ ] Drive at the crate: amber, red, buzz, beeps, stop at the stop line (15 cm creeping, further at speed);
+      reversing works.
+- [ ] Right squeeze click: G1 › G2 › G3 › G1 on the drive card, N buzzes; the drive cap follows the gear; Menu ›
+      Drive sets a gear; reconnecting starts in G1.
 - [ ] Note the round-trip time shown in the pills on 5 GHz (target ≤ 30 ms).
 
 ## Layout

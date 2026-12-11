@@ -362,8 +362,7 @@ uint32_t rtLoopMaxTake() {
 // Wheels in the realtime loop (phase 4): only with TF_DRIVE, not holding, and counts per wheel turn stored.
 // ---------------------------------------------------------------------------
 const float WHEEL_RADIUS_MM = 33.15f, TRACK_MM = 291.3f;   // the URDF's wheels
-const float DRIVE_MAX_DUTY = 0.40f;
-const int16_t DRIVE_V_MAX = 300, DRIVE_W_MAX = 1000;       // mm/s, mrad/s
+// DRIVE_MAX_DUTY, DRIVE_V_MAX, DRIVE_W_MAX: src/rt/drive.h (host-tested with the stop distance they set)
 const int16_t DRIVE_V_STEP = 5, DRIVE_W_STEP = 20;         // per 10 ms: 0.5 m/s^2, 2 rad/s^2
 // Forward per wheel, measured on the robot (log 075). The two signs differ per wheel, so they are separate: one
 // sign for both would leave a motor pushing against its own encoder (the drive loop then runs to its duty cap).

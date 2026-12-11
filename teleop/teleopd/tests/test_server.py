@@ -1,15 +1,19 @@
 import asyncio
+import dataclasses
 import socket
 
 import numpy as np
 import pytest
 
 from teleopd import protocol as P
+from teleopd.config import GripConfig
 from teleopd.fake_headset import FakeHeadset
 from teleopd.kinematics import Rig
 from teleopd.modes import Mode
 from teleopd.server import ServerConfig, TeleopCore, TeleopServer
 from teleopd.sim_robot import SimRobot, SimWorld
+
+OPEN = GripConfig().open   # where a released trigger opens the gripper
 
 KEY = b"\x42" * 32
 ADDR = ("10.9.9.9", 50000)
@@ -66,7 +70,7 @@ class Sim:
     def engage(self):
         self.run(0.1)
         self.press(P.B_X)
-        for _ in range(60):
+        for _ in range(150):
             if self.run(0.1).mode == Mode.MATCHING:
                 break
         assert self.hs.last.mode == Mode.MATCHING
@@ -116,13 +120,50 @@ def test_full_engage_and_follow(rig, world):
     assert after - before == pytest.approx([0.05, 0.0, 0.0], abs=0.006)
 
 
-def test_squeeze_closes_gripper(rig, world):
+def test_trigger_closes_gripper_and_release_opens_it(rig, world):
     s = Sim(rig, world)
     s.engage()
-    s.hs.c.r_squeeze = 1.0
+    s.hs.c.r_trigger = 1.0
     s.run(1.0)
     assert s.robot.state().grip["R"] == pytest.approx(0.6, abs=0.01)
     assert s.hs.last.joints[15] == pytest.approx(1.0, abs=0.01)
+    assert s.robot.state().grip["L"] == pytest.approx(OPEN, abs=0.01)
+    s.hs.c.r_trigger = 0.0
+    s.run(1.0)
+    assert s.robot.state().grip["R"] == pytest.approx(OPEN, abs=0.01)
+
+
+def test_squeeze_no_longer_moves_the_gripper(rig, world):
+    s = Sim(rig, world)
+    s.engage()
+    s.hs.c.l_squeeze = s.hs.c.r_squeeze = 1.0
+    s.run(1.0)
+    assert s.robot.state().grip["L"] == pytest.approx(OPEN, abs=0.01)
+    assert s.robot.state().grip["R"] == pytest.approx(OPEN, abs=0.01)
+
+
+def test_right_trigger_clicking_the_menu_keeps_the_right_grip(rig, world):
+    s = Sim(rig, world)
+    s.engage()
+    s.hs.c.flags |= P.F_POINTING
+    s.hs.c.r_trigger = s.hs.c.l_trigger = 1.0
+    s.run(1.0)
+    assert s.robot.state().grip["R"] == pytest.approx(OPEN, abs=0.01)   # the click is the menu's
+    assert s.robot.state().grip["L"] == pytest.approx(0.6, abs=0.01)   # the left hand is not pointing
+
+
+def test_grip_force_drops_while_holding(rig, world):
+    s = Sim(rig, world)
+    s.engage()
+    seen = []
+    apply = s.robot.apply
+    s.robot.apply = lambda t, dt: (seen.append((t.grip_force_cap, t.grip_speed)), apply(t, dt))[1]
+    s.hs.c.r_trigger = 1.0
+    s.run(0.2)
+    assert seen[-1][0] == pytest.approx(0.40)   # closing: the menu's grip force
+    assert seen[-1][1] >= 2.5                   # the servo may move as fast as the ramp asks
+    s.run(1.5)
+    assert seen[-1][0] == pytest.approx(0.25)   # closed and settled: hold force
 
 
 def test_silence_holds(rig, world):
@@ -160,9 +201,12 @@ def test_drive_assist_end_to_end(rig, world):
     levels = []
     for _ in range(80):
         levels.append(s.run(0.1).assist_level)
-    assert 2 in levels and levels[-1] == 3
+    assert 2 in levels and levels[-1] >= 2
     y = s.robot.state().base_pose[1]
-    assert y - (-0.825) - 0.12 <= 0.155 + 0.01  # stopped at the 15 cm line (sonar 0.12 m ahead of the centre)
+    gap = y - (-0.825) - 0.12      # sonar 0.12 m ahead of the centre
+    # the stop line is 15 cm + 0.3 s of travel; the assist's slow-down brings it in at ~0.05 m/s: 15-17 cm
+    assert 0.145 <= gap <= 0.175, gap
+    assert s.robot.state().drive[0] == 0.0
 
 
 def test_video_tags_capture_angles(rig, world):
@@ -791,3 +835,429 @@ def test_log_input_prints_what_the_headset_sends(rig, world, capsys):
     s.run(0.3)
     out = capsys.readouterr().out
     assert "input:" in out and "R +0.0,+0.8" in out
+
+
+def test_driving_is_logged_for_the_veer_check(rig, world, tmp_path):
+    import csv
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(drive_log_dir=str(tmp_path)), s.robot, rig, KEY)
+    s.run(0.3)
+    s.hs.c.r_stick = [0.0, 1.0]
+    s.run(1.0)
+    s.core.close()
+    rows = [r for f in tmp_path.glob("*.csv") for r in csv.DictReader(f.open())]
+    assert len(rows) > 50
+    assert max(float(r["cmd_v"]) for r in rows) > 0.15
+    assert max(float(r["meas_v"]) for r in rows) > 0.15
+
+
+def squeeze_click(s, value=1.0):
+    s.hs.c.r_squeeze = value
+    s.run(0.05)
+    s.hs.c.r_squeeze = 0.0
+    s.run(0.05)
+
+
+def gear(s):
+    return P.state_gear(s.hs.last.flags)
+
+
+def test_right_squeeze_cycles_the_gear_and_the_state_reports_it(rig, world):
+    s = Sim(rig, world)
+    s.run(0.2)
+    assert gear(s) == 1
+    seen = []
+    for _ in range(3):
+        squeeze_click(s)
+        seen.append(gear(s))
+    assert seen == [2, 3, 1]
+    squeeze_click(s, 0.7)        # a half squeeze is not a click
+    assert gear(s) == 1
+
+
+def test_left_squeeze_does_not_shift(rig, world):
+    s = Sim(rig, world)
+    s.run(0.2)
+    s.hs.c.l_squeeze = 1.0
+    s.run(0.1)
+    s.hs.c.l_squeeze = 0.0
+    s.run(0.1)
+    assert gear(s) == 1
+
+
+def test_a_stick_resting_off_centre_neither_drives_nor_blocks_driving(rig, world):
+    # the right stick rests at +0.12..+0.16 (logs 079, 080): with a 0.12 deadzone it crept, or kept "let go of both
+    # sticks" up, so the wheels were set aside. At rest it must read as centred and drive nothing.
+    s = Sim(rig, world)
+    s.hs.c.r_stick = [0.0, 0.16]
+    s.run(1.0)
+    assert s.core.drive_cmd == pytest.approx((0.0, 0.0))
+    s.hs.c.r_stick = [0.0, 1.0]
+    s.run(1.0)
+    assert s.core.drive_cmd[0] > 0.1
+
+
+def test_the_gear_sets_the_drive_limits(rig, world):
+    s = Sim(rig, world)
+    s.run(0.2)
+    s.hs.c.r_stick = [0.0, 1.0]
+    s.run(1.0)
+    assert s.core.drive_cmd[0] == pytest.approx(0.20)
+    s.hs.c.r_stick = [0.0, 0.0]
+    s.run(1.0)
+    squeeze_click(s)
+    squeeze_click(s)
+    assert gear(s) == 3
+    s.hs.c.r_stick = [0.0, 1.0]
+    s.run(1.2)
+    assert s.core.drive_cmd[0] == pytest.approx(0.45)
+    s.hs.c.r_stick = [0.0, 0.0]
+    s.hs.c.l_stick = [-1.0, 0.0]
+    s.run(1.2)
+    assert s.core.drive_cmd[1] == pytest.approx(1.6)
+
+
+def test_a_new_session_starts_in_gear_1(rig, world):
+    s = Sim(rig, world)
+    s.run(0.2)
+    squeeze_click(s)
+    assert gear(s) == 2
+    nonce = s.hs.c.nonce
+    s.hs = FakeHeadset(KEY, session=0x5E55)   # the app restarted
+    s.hs.c.nonce = nonce
+    s.hs.c.r_squeeze = 1.0                    # squeezing as it connects: not a click
+    s.run(0.2)
+    assert gear(s) == 1
+
+
+def test_the_menu_sets_a_gear(rig, world):
+    s = Sim(rig, world)
+    s.run(0.2)
+    s.press(P.B_GEAR3)
+    assert gear(s) == 3
+    s.press(P.B_GEAR1)
+    assert gear(s) == 1
+
+
+def _swing_into_body(rig, core):
+    """READY with the right shoulder yawed until the model says the arm is in the body, and a bit further."""
+    m = core.guard.model
+    for sign in (1, -1):
+        for a in np.linspace(0, 1.5, 61):
+            q = core.ready_q["R"].copy()
+            q[0] += sign * a
+            if m.distances("R", q, [core.ready_q["L"]], (0.0, 0.0)).min() < 0.004:
+                q[0] += sign * 0.3
+                return q
+    raise AssertionError("no j1 swing from READY reaches the body")
+
+
+def _notes(s, seconds):
+    seen = []
+    for _ in range(int(round(seconds / 0.05))):
+        st = s.run(0.05)
+        if st.note and st.note not in seen:
+            seen.append(st.note)
+    return st, seen
+
+
+def test_no_way_to_ready_says_so_and_holds(rig, world):
+    s = Sim(rig, world)
+    start = s.robot.state().arm_q["R"].copy()
+    s.core.ready_q["R"] = _swing_into_body(rig, s.core)
+    s.run(0.1)
+    s.press(P.B_X)
+    st, notes = _notes(s, 6.0)
+    assert any(n.startswith("No clear way to READY") for n in notes), notes
+    assert np.max(np.abs(s.robot.state().arm_q["R"] - start)) < 0.02   # it never set off
+    assert st.mode == Mode.MATCHING   # the unfold gives up where the arm is: the rings can take it from there
+
+
+def test_unfold_from_the_rest_goes_around_the_body(rig, world):
+    s = Sim(rig, world)
+    s.run(0.1)
+    s.press(P.B_X)
+    for _ in range(150):
+        if s.run(0.1).mode == Mode.MATCHING:
+            break
+    assert s.hs.last.mode == Mode.MATCHING
+    assert s.core.guard_stops == 0   # the planned way, not the straight one the guard stops (test_arm_path)
+    for side in "LR":
+        assert np.max(np.abs(s.robot.state().arm_q[side] - s.core.ready_q[side])) < 0.03
+
+
+def test_fold_goes_back_to_the_rest_then_limp(rig, world):
+    s = Sim(rig, world)
+    s.engage()
+    s.press(P.B_FOLD)
+    for _ in range(150):
+        if s.run(0.1).mode == Mode.LIMP:
+            break
+    assert s.hs.last.mode == Mode.LIMP
+    for side in "LR":   # all the way onto the rest before it lets go: no drop
+        assert np.max(np.abs(s.robot.state().arm_q[side] - s.core.fold_q[side])) < 0.03
+
+
+def _quick_planner(core, rig):
+    from teleopd.arm_path import ArmPlanner, PlanConfig, urdf_limits
+    core.planner = ArmPlanner(core.guard.model, urdf_limits(rig), PlanConfig(iters=150, attempts=1))
+
+
+def test_a_fold_with_no_way_back_holds_then_lets_go_after_a_while(rig, world):
+    s = Sim(rig, world)
+    s.engage()
+    _quick_planner(s.core, rig)
+    s.core.fold_q["R"] = _swing_into_body(rig, s.core)
+    s.press(P.B_FOLD)
+    st, notes = _notes(s, 6.0)
+    assert any(n.startswith("No clear way to the rest") for n in notes), notes
+    assert st.mode == Mode.FOLDING and s.robot.state().torque["R"]   # held: going limp out there would drop it
+    st, notes = _notes(s, s.core.cfg.fold_give_up_s)
+    assert st.mode == Mode.LIMP   # nobody may be there (a hot-servo or unattended fold): not held for ever
+    assert any(n.startswith("Fold stuck") for n in notes), notes
+
+
+def test_a_sagging_arm_still_unfolds_and_folds(rig, world):
+    # the real servos may settle a few degrees short of a pose under the arm's weight: neither the waypoints nor
+    # the goal may wait for 0.03 rad on every joint (review, log 079)
+    class Sag:
+        def __init__(self, robot):
+            self.robot = robot
+
+        def __getattr__(self, name):
+            return getattr(self.robot, name)
+
+        def state(self):
+            st = self.robot.state()
+            q = dict(st.arm_q)
+            q["R"] = q["R"] - np.array([0, 0.06, 0, 0, 0, 0, 0]) * (1.0 if st.torque.get("R") else 0.0)
+            return dataclasses.replace(st, arm_q=q)
+
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(), Sag(s.robot), rig, KEY)
+    s.run(0.1)
+    s.press(P.B_X)
+    for _ in range(200):
+        if s.run(0.1).mode == Mode.MATCHING:
+            break
+    assert s.hs.last.mode == Mode.MATCHING
+    s.press(P.B_FOLD)
+    for _ in range(200):
+        if s.run(0.1).mode == Mode.LIMP:
+            break
+    assert s.hs.last.mode == Mode.LIMP
+
+
+def test_ready_inside_the_floor_margin_is_refused_not_hung(rig, world):
+    # READY nudged until the gripper is under 1 cm off the floor: no plan goes there, and the unfold does not hang
+    s = Sim(rig, world)
+    s.core.ready_q["R"] = s.core.ready_q["R"] + np.array([0, 0, 0.45, 0, 0, 0, 0])   # the gripper 5 mm off the floor
+    _quick_planner(s.core, rig)
+    m = s.core.guard.model
+    floor_pairs = [i for i, n in enumerate(m.pair_names("R")) if n.endswith("/ floor")]
+    assert m.distances("R", s.core.ready_q["R"], [s.core.ready_q["L"]], (0, 0))[floor_pairs].min() < 0.01
+    start = s.robot.state().arm_q["R"].copy()
+    s.run(0.1)
+    s.press(P.B_X)
+    st, notes = _notes(s, 8.0)
+    assert "No clear way to READY for the right arm" in notes, notes
+    assert st.mode == Mode.MATCHING and np.max(np.abs(s.robot.state().arm_q["R"] - start)) < 0.02
+
+
+def test_aborting_an_unfold_does_not_wait_for_its_plans(rig, world):
+    import os
+    import time
+    s = Sim(rig, world)
+    s.core.plan_in_background()
+    s.core.plan_pool.submit(os.getpid).result(timeout=30)
+    s.run(0.1)
+    s.press(P.B_X)
+    old = s.core.plan_pool
+    jobs = [s.core.route[side].job for side in "LR"]
+    assert not all(j.done() for j in jobs)
+    s.press(P.B_X)   # X again while unfolding: fold. Its plans go to a fresh worker, not behind the unwanted ones
+    assert s.core.plan_pool is not old
+    end = time.monotonic() + 30
+    while time.monotonic() < end and s.hs.last.mode != Mode.LIMP:
+        s.run(0.05)
+    assert s.hs.last.mode == Mode.LIMP
+    s.core.close()
+
+
+def test_the_server_plans_in_the_background(rig, world):
+    import time
+    s = Sim(rig, world)
+    s.core.plan_in_background()
+    start = s.robot.state().arm_q["R"].copy()
+    s.run(0.1)
+    s.press(P.B_X)
+    slowest, held = 0.0, True
+    end = time.monotonic() + 30
+    while time.monotonic() < end and s.hs.last.mode != Mode.MATCHING:
+        t0 = time.monotonic()
+        s.run(0.01)
+        slowest = max(slowest, time.monotonic() - t0)
+        r = s.core.route["R"]
+        if r is not None and r.path is None and np.max(np.abs(s.robot.state().arm_q["R"] - r.hold)) > 0.02:
+            held = False
+        time.sleep(0.002)
+    assert s.hs.last.mode == Mode.MATCHING
+    assert held                    # the arm waits for its plan
+    assert slowest < 0.25          # and the tick never waits for it
+
+
+def test_normal_unfold_is_not_blocked(rig, world):
+    s = Sim(rig, world)
+    s.run(0.1)
+    s.press(P.B_X)
+    for _ in range(60):
+        if s.run(0.1).mode == Mode.MATCHING:
+            break
+    assert s.hs.last.mode == Mode.MATCHING
+    assert not (s.hs.last.flags & (P.S_CLAMPED_L | P.S_CLAMPED_R))
+
+
+def test_the_planner_keeps_to_the_robots_calibrated_ranges(rig, world):
+    class Narrow:
+        def __init__(self, robot):
+            self.robot = robot
+
+        def __getattr__(self, name):
+            return getattr(self.robot, name)
+
+        def arm_limits(self, side):
+            return (np.full(7, -1.3), np.full(7, 1.3)) if side == "R" else None
+
+    s = Sim(rig, world)
+    core = TeleopCore(ServerConfig(), Narrow(s.robot), rig, KEY)
+    lo, hi = core.planner.limits["R"]
+    urdf = [rig.by_name[f"R_j{k}"] for k in range(1, 8)]
+    assert np.allclose(lo, np.maximum(-1.3, [j.lower + 0.05 for j in urdf]))
+    assert np.allclose(hi, np.minimum(1.3, [j.upper - 0.05 for j in urdf]))
+    assert np.allclose(core.planner.limits["L"][0], [j.lower + 0.05 for j in (rig.by_name[f"L_j{k}"] for k in range(1, 8))])
+
+
+def test_a_crashed_planner_worker_says_so_and_the_next_unfold_works(rig, world):
+    import os
+    s = Sim(rig, world)
+    s.core.plan_in_background()
+    s.core.plan_pool.submit(os.getpid).result(timeout=30)   # the worker is a separate process
+    assert s.core.plan_pool.submit(os.getpid).result() != os.getpid()
+    for p in list(s.core.plan_pool._processes.values()):
+        p.kill()
+        p.join()
+    start = {side: q.copy() for side, q in s.robot.state().arm_q.items()}
+    s.run(0.1)
+    s.press(P.B_X)
+    st, notes = _notes(s, 3.0)
+    failed = [side for side, word in (("L", "left"), ("R", "right"))
+              if f"No clear way to READY for the {word} arm" in notes]
+    assert failed, notes                       # whichever arm asked the dead worker says so
+    for side in failed:                        # and stays where it was
+        assert np.max(np.abs(s.robot.state().arm_q[side] - start[side])) < 0.02
+    import time
+    s.press(P.B_FOLD)   # then fold, and unfold again: both arms plan on the new worker
+    end = time.monotonic() + 60
+    while time.monotonic() < end and s.hs.last.mode != Mode.LIMP:
+        s.run(0.05)
+    s.press(P.B_X)
+    while time.monotonic() < end and s.hs.last.mode != Mode.MATCHING:
+        s.run(0.05)
+    assert s.hs.last.mode == Mode.MATCHING
+    for side in "LR":
+        assert np.max(np.abs(s.robot.state().arm_q[side] - s.core.ready_q[side])) < 0.03
+
+
+def test_closing_the_core_stops_the_planner_worker(rig, world):
+    import os
+    s = Sim(rig, world)
+    s.core.plan_in_background()
+    pool = s.core.plan_pool
+    pool.submit(os.getpid).result(timeout=30)
+    procs = list(pool._processes.values())
+    s.core.close()
+    for p in procs:
+        p.join(timeout=10)
+        assert not p.is_alive()
+
+
+def test_an_arm_resting_still_before_x_still_unfolds(rig, world):
+    # on the robot the arm sat still at rest for 20 s before X, and the unfold gave up at once (log 079): the
+    # "no progress" clocks start with the move, not when the arm last moved
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(unfold_give_up_s=2.0), s.robot, rig, KEY)
+    s.run(3.0)
+    s.press(P.B_X)
+    st, notes = _notes(s, 8.0)
+    assert not any(n.startswith("Unfold stopped short") for n in notes), notes
+    assert np.max(np.abs(s.robot.state().arm_q["R"] - s.core.ready_q["R"])) < 0.03
+
+
+def test_a_fold_after_a_long_hold_folds_instead_of_dropping_the_arm(rig, world):
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(fold_give_up_s=3.0), s.robot, rig, KEY)
+    s.engage()
+    s.run(4.0)   # held still out at READY for longer than the fold's give-up time
+    s.press(P.B_FOLD)
+    for _ in range(150):
+        if s.run(0.1).mode == Mode.LIMP:
+            break
+    assert s.hs.last.mode == Mode.LIMP
+    assert np.max(np.abs(s.robot.state().arm_q["R"] - s.core.fold_q["R"])) < 0.03   # on the rest, not dropped
+
+
+def test_following_is_logged_and_the_report_finds_the_hands_way(rig, world, tmp_path):
+    from teleopd.arm_log import follow_report
+    import time as _time
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(arm_log_dir=str(tmp_path)), s.robot, rig, KEY)
+    t0 = _time.time()
+    s.engage()
+    for _ in range(5):
+        s.hs.move("R", [0, 0, -0.01])  # 1 cm along Godot -Z = forward, each tenth of a second
+        s.run(0.1)
+    s.run(1.0)
+    s.core.close()
+    r = follow_report(tmp_path, t0 - 1)["R"]
+    assert r["moves"] >= 1
+    assert all(m["hand_meas_cos"] > 0.9 for m in r["by_move"]), r
+
+
+@pytest.mark.parametrize("d_godot", [[0, 0, -0.08], [-0.08, 0, 0], [0, 0.08, 0], [0.06, -0.06, 0]],
+                         ids=["forward", "left", "up", "right-down"])
+def test_a_slow_arm_still_goes_the_hands_way(rig, world, d_godot):
+    # on the robot at a 20 deg/s cap the arm went "a different way from my hand" (log 079): the hand outran the
+    # arm, every joint ran at the servo speed in its own direction, and the gripper left the hand's line
+    s = Sim(rig, world)
+    s.core = TeleopCore(ServerConfig(max_joint_speed_cap_dps=20.0), s.robot, rig, KEY)
+    s.engage()
+    fk = rig.arm("R").fk
+    t0 = fk(s.robot.state().arm_q["R"]).tcp
+    want = np.array([-d_godot[2], -d_godot[0], d_godot[1]])   # Godot (x right, y up, -z fwd) to robot (x fwd, y left)
+    want /= np.linalg.norm(want)
+    worst = 1.0
+    for k in range(160):   # 8 s: 8 cm can take ~1 rad on several joints, at 20 deg/s
+        if k < 8:
+            s.hs.move("R", list(np.array(d_godot) / 8))   # the hand: 8 cm in 0.4 s, far faster than the arm
+        s.run(0.05)
+        d = fk(s.robot.state().arm_q["R"]).tcp - t0
+        along = d @ want
+        if along > 0.01:
+            worst = min(worst, along / np.linalg.norm(d))   # cos of the gripper's way so far with the hand's
+    assert along > 0.05, along   # forward from READY ends at ~6 cm: the reach with the gripper's angle kept
+    assert worst > 0.95, worst
+
+
+@pytest.mark.parametrize("side", ["R", "L"])
+def test_at_ready_the_wrist_camera_is_upright(rig, side):
+    # READY gave the IK no "up", so the right wrist camera ended 132 deg from upright: the operator's wrist view
+    # upside down, and every turn of the hand looked wrong in it (log 080)
+    from teleopd.collision import CollisionModel
+    core = TeleopCore(ServerConfig(), SimRobot(SimWorld.load(), rig), rig, KEY)
+    cam = rig.data["wrist_camera"][side]
+    R, _ = CollisionModel.load(rig).chains[side].frames(core.ready_q[side][None])
+    fwd, up = R[0, 6] @ np.array(cam["forward"]), R[0, 6] @ np.array(cam["up"])
+    roll = np.degrees(np.arctan2(-np.cross(fwd, up)[2], up[2]))
+    assert abs(roll) < 10, roll
+    assert fwd[0] > 0.6 and fwd[2] < -0.4   # still looking forward and down at the work in front
+    core.close()

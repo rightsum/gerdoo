@@ -11,8 +11,21 @@ from .frames import Pose
 
 RIG_PATH = Path(__file__).resolve().parents[2] / "quest-app" / "assets" / "robot" / "rig.json"
 MIRROR = np.array([-1.0, 1.0, 1.0, 1.0, -1.0, 1.0, -1.0])
-FOLD_L = np.array([-1.2741, 0.9076, 0.576, -0.1571, 2.3562, 1.7628, 1.4137])  # the teaser's folded idle pose
-FOLD_R = FOLD_L * MIRROR
+TEASER_FOLD_L = np.array([-1.2741, 0.9076, 0.576, -0.1571, 2.3562, 1.7628, 1.4137])  # the teaser's folded pose (CAD)
+TEASER_FOLD_R = TEASER_FOLD_L * MIRROR
+# The real arms' rest, where they are parked and where folding goes: along the robot's side, back to front, the gripper
+# at the front pointing forward. Measured on the right arm on 2026-12-10, once its signs had been measured with the
+# wrist camera (log 078); the left is its mirror until the left arm is calibrated. Corrected by hand on 2026-12-11
+# (log 080): J3 0.70 rad lower and J4 0.62 rad higher than the first measure, counts [2821,1033,2253,2980,1880,1768,2265].
+FOLD_R = np.array([1.1858, -1.5570, 0.3145, 1.4297, -0.5031, -0.2362, 0.1871])
+FOLD_L = FOLD_R * MIRROR
+# READY, where an unfold goes and following starts: the gripper 26 cm ahead, 20 cm out to its side and 10 cm up,
+# pointing forward and 42 deg down, with the wrist camera upright (log 080: solved before with no "up", it ended 132 deg
+# from upright, so the wrist view was upside down; and at 32 cm ahead it could reach only 4 cm further forward).
+# Searched over IK seeds and positions for the most reach in all six directions with the gripper's angle kept: 10 cm
+# forward, up and out with every margin, 0.65 rad from every limit. The left is its mirror (camera 2.8 deg off upright).
+READY_R = np.array([0.906, 0.113, 0.948, -0.560, -0.483, 0.419, 0.696])
+READY_L = READY_R * MIRROR
 
 
 def _rpy(rpy) -> np.ndarray:

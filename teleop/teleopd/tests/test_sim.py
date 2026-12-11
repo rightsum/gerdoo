@@ -94,6 +94,16 @@ def test_teensy_stop_rule(world, rig):
     assert r.state().base_pose[0] == pytest.approx(1.66)
 
 
+def test_sim_stop_distance_grows_with_speed(world, rig):
+    """The firmware's rule: stop at 15 cm + 0.3 s of travel (18 cm at 0.1 m/s, 28.5 cm at 0.45 m/s)."""
+    r = SimRobot(world, rig, start=(1.505, -1.0, 0.0))   # FL/FR 0.20 m from the crate face
+    r.apply(targets(drive=(0.1, 0.0)), 0.01)
+    assert r.state().drive[0] == pytest.approx(0.1)
+    r = SimRobot(world, rig, start=(1.505, -1.0, 0.0))
+    r.apply(targets(drive=(0.45, 0.0)), 0.01)
+    assert r.state().drive[0] == 0.0 and r.state().base_pose[0] == pytest.approx(1.505)
+
+
 def test_no_driving_through_walls(world, rig):
     r = SimRobot(world, rig, start=(0.0, 0.0, np.pi))  # facing the back wall
     for _ in range(100):

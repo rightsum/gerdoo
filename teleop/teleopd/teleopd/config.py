@@ -10,7 +10,7 @@ import numpy as np
 class NeckConfig:
     pan_min: float = float(np.radians(-90))
     pan_max: float = float(np.radians(90))
-    tilt_min: float = float(np.radians(-15))
+    tilt_min: float = float(np.radians(-21))   # limp, the head reached 22 deg down (log 080)
     tilt_max: float = float(np.radians(30))
     max_rate: float = float(np.radians(300))
 
@@ -26,16 +26,34 @@ class Workspace:
 
 @dataclass(frozen=True)
 class GripConfig:
-    open: float = 1.7
+    """Index trigger -> gripper (2026-12-10): held closes fully, released opens fully."""
+    open: float = 2.05          # near the jaws' open end stop (2.2-2.3 rad); 1.7 opened them to 78 % (log 080)
     closed: float = 0.6
-    force_cap: float = 0.40
+    force_cap: float = 0.40     # the menu's grip force (default): the torque limit while the jaws move
+    trigger_on: float = 0.6     # pulled past this: close
+    trigger_off: float = 0.35   # eased under this: open (between the two: no change)
+    close_speed: float = 2.0    # rad/s: the full stroke (1.45 rad) in about 0.7 s
+    open_speed: float = 2.5     # rad/s
+    hold_force: float = 0.25    # torque limit once closed and settled: keeps the hold, less heat in the servo
+    settle_s: float = 0.4       # this long at the closed target before the force drops to hold_force
+
+
+@dataclass(frozen=True)
+class Gear:
+    max_v: float   # m/s at full stick
+    max_w: float   # rad/s at full stick
+
+
+# Gears 1, 2, 3 (right squeeze click or the menu; every session starts in gear 1). Gear 3 stays under the
+# firmware's caps (450 mm/s, 1600 mrad/s): the 36GP-555 motors run ~555 mm/s free at 12 V on these wheels.
+GEARS = (Gear(0.20, 0.8), Gear(0.33, 1.2), Gear(0.45, 1.6))
 
 
 @dataclass(frozen=True)
 class DriveConfig:
-    max_v: float = 0.30
-    max_w: float = 1.0
-    deadzone: float = 0.12
+    max_v: float = GEARS[0].max_v
+    max_w: float = GEARS[0].max_w
+    deadzone: float = 0.20      # the right stick rests at up to +0.16 (logs 079, 080); also "centred"
     accel_v: float = 0.5
     accel_w: float = 2.0
 

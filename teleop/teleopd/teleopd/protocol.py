@@ -66,9 +66,11 @@ class ControlPacket:
 
 # flag and button bits
 F_FOCUSED, F_HEAD, F_LEFT, F_RIGHT = 1, 2, 4, 8
+F_POINTING = 16  # the right controller points at a menu panel: its trigger clicks there, not the gripper
 B_X, B_Y, B_A, B_B, B_LCLICK, B_RCLICK, B_LTRIG, B_RTRIG = 1, 2, 4, 8, 16, 32, 64, 128
 B_FOLD = 256  # not a physical button: the menu's "Fold now"
 B_SAVE, B_DISCARD = 512, 1024  # not physical either: the pending episode's Save / Discard buttons
+B_GEAR1, B_GEAR2, B_GEAR3 = 2048, 4096, 8192  # not physical: the menu's gear buttons (the squeeze cycles them)
 
 
 def pack_control(c: ControlPacket, key: bytes) -> bytes:
@@ -139,6 +141,15 @@ class StatePacket:
 
 S_LEFT_AVAIL, S_RIGHT_AVAIL, S_SIM, S_X_BLOCKED, S_DRIVE_BLOCKED, S_CLAMPED_L, S_CLAMPED_R = 1, 2, 4, 8, 16, 32, 64
 S_STOPPED = 128   # stopped on the robot's touchscreen (phase 6)
+S_GEAR_SHIFT, S_GEAR_MASK = 8, 0x300   # state flags bits 8-9: the drive gear 1-3 (0: a teleopd without gears)
+
+
+def gear_flags(gear: int) -> int:
+    return (gear << S_GEAR_SHIFT) & S_GEAR_MASK
+
+
+def state_gear(flags: int) -> int:
+    return (flags & S_GEAR_MASK) >> S_GEAR_SHIFT
 
 
 def _note_bytes(note: str) -> bytes:
@@ -205,7 +216,8 @@ def unpack_lidar(b: bytes, key: bytes) -> LidarPacket:
 
 # ---------- settings (Quest -> teleopd) ----------
 _SET = struct.Struct("<4sIIIHB")
-SETTING_RANGES = {1: (0.5, 1.5), 2: (30.0, 270.0), 3: (0.1, 1.0), 4: (0.3, 1.0), 5: (0.0, 2.0), 6: (0.05, 0.30),
+# 6 was the max drive speed: the gear sets it now (an old app's 6 is ignored, like any unknown key)
+SETTING_RANGES = {1: (0.5, 1.5), 2: (30.0, 270.0), 3: (0.1, 1.0), 4: (0.3, 1.0), 5: (0.0, 2.0),
                   7: (0.0, 31.0)}   # 7: recording task index
 
 

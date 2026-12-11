@@ -172,3 +172,11 @@ def test_menu_action_roundtrip():
     a = P.ActionPacket(session=7, seq=3, nonce=0xCAFEF00D, page="Audio", item=1, value=42.0)
     back = P.unpack_action(P.pack_action(a, K), K)
     assert (back.session, back.seq, back.nonce, back.page, back.item, back.value) == (7, 3, 0xCAFEF00D, "Audio", 1, 42.0)
+
+
+def test_gear_bits():
+    assert (P.B_GEAR1, P.B_GEAR2, P.B_GEAR3) == (2048, 4096, 8192)
+    assert P.gear_flags(3) == 0x300 and P.gear_flags(1) == 0x100
+    assert P.state_gear(P.gear_flags(2) | P.S_STOPPED | P.S_SIM) == 2
+    assert P.state_gear(P.S_STOPPED) == 0   # an older teleopd: no gear known
+    assert 6 not in P.SETTING_RANGES          # the Max speed setting is gone: the gear sets the speed

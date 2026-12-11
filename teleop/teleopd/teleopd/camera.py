@@ -52,10 +52,12 @@ def find_brio(by_id_dir: str = "/dev/v4l/by-id") -> str | None:
 
 
 # The OV9281s share a serial number, so only the USB port path tells them apart (robot-face/camera.py, log 027).
+# 2026-12-10: measured swapped (log 078): hub port 2.2.4 is the left arm's, 2.2.1 the right's. Kept equal to
+# robot-face/camera.py by test_wrist_camera_ports_match_robot_face.
 ARM_LEFT_DEVICE = os.environ.get("ROBOT_ARM_CAMERA_LEFT",
-                                 "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.1:1.0-video-index0")
+                                 "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.4:1.0-video-index0")
 ARM_RIGHT_DEVICE = os.environ.get("ROBOT_ARM_CAMERA_RIGHT",
-                                  "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.4:1.0-video-index0")
+                                  "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.2.1:1.0-video-index0")
 
 
 def release_from_panel(base: str = "http://127.0.0.1:8080") -> None:
