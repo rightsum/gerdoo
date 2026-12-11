@@ -26,6 +26,7 @@ from flask import (
 from werkzeug.security import check_password_hash
 
 import audio
+import climate
 import lidar
 import face_track
 import teensy
@@ -1016,6 +1017,36 @@ def api_battery():
     except (FileNotFoundError, json.JSONDecodeError):
         return jsonify({"main_battery": None, "jetson_battery": None})
 
+
+# ---- Climate: temperature and humidity from the DHT22 (climate.py) ----
+# Read-only, like the battery. The logger thread starts with the app (__main__ below).
+
+climate_log = climate.ClimateLog()
+CLIMATE_MAX_HOURS = 24 * 366
+
+
+@app.route("/api/climate")
+def api_climate():
+    """The latest reading: temp_c, humidity, age_s, fresh, and error when the Teensy did not answer."""
+    latest = climate_log.latest()
+    if latest is None:                     # nothing polled yet (just started): ask now
+        latest = climate_log.poll_once()
+    return jsonify(latest)
+
+
+@app.route("/api/climate/history")
+def api_climate_history():
+    """One reading a minute from the daily CSVs: ?hours=24 (default), up to a year."""
+    try:
+        hours = float(request.args.get("hours", 24))
+    except ValueError:
+        return jsonify(error="hours must be a number"), 400
+    if not 0 < hours <= CLIMATE_MAX_HOURS:
+        return jsonify(error=f"hours must be above 0 and at most {CLIMATE_MAX_HOURS}"), 400
+    now = time.time()
+    rows = climate.read_history(climate_log.data_dir, since=now - hours * 3600, until=now)
+    return jsonify(hours=hours, rows=rows)
+
 # ---- Servo (neck pan/tilt) ----
 
 @app.route("/api/servo")
@@ -1334,4 +1365,5 @@ def api_audio_set():
 
 if __name__ == "__main__":
     cfg = load_config()
+    climate_log.start()
     app.run(host="0.0.0.0", port=cfg["port"], threaded=True)

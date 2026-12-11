@@ -289,6 +289,39 @@ def light_calibrate(which):
     return int(line.split("=")[1])
 
 
+# ---- Temperature and humidity: the DHT22 on pin 19 (teensy_microros/climate.ino) ----
+
+_CLIMATE = re.compile(r"^CLIMATE temp_c=(-?[\d.]+|none) rh=([\d.]+|none) age_ms=(\d+|none) "
+                      r"ok=(\d+) fail=(\d+) last=(\w+)")
+
+
+def _num(v, scale=1.0):
+    return None if v == "none" else round(float(v) * scale, 3)
+
+
+def parse_climate(line):
+    """
+    "CLIMATE temp_c=21.4 rh=48.3 age_ms=812 ok=120 fail=2 last=ok" -> dict. None for anything else.
+
+    temp_c / humidity / age_s are None until the Teensy's first good read (it prints "none").
+    age_s is how old the reading is; ok / fail count reads since boot; last is the latest attempt's result
+    (ok, no_reply, short, bad_pulse, bad_checksum, out_of_range, no_timer).
+    """
+    m = _CLIMATE.match(line or "")
+    if not m:
+        return None
+    temp, rh, age, ok, fail, last = m.groups()
+    return {"temp_c": _num(temp), "humidity": _num(rh), "age_s": _num(age, 0.001),
+            "ok": int(ok), "fail": int(fail), "last": last}
+
+
+def climate_state():
+    line = send("CLIMATE", lambda l: l.startswith("CLIMATE temp_c="))
+    if line is None:
+        raise TeensyError("no reply from the Teensy")
+    return parse_climate(line), line
+
+
 # ---- Drive motors and ultrasonic sensors (log 046) ----
 
 _DRIVE_COLS = re.compile(r"\b(run|duty|enc|sonar)=(-?[\d.]+(?:,-?[\d.]+)*)")
