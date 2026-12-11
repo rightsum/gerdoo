@@ -28,3 +28,6 @@ teleop/quest-app/build/
 teleop/quest-app/.godot/
 teleop/quest-app/android/
 teleop/quest-app/addons/
+
+# Bambu Studio CLI slice report (written next to where it ran)
+/result.json
